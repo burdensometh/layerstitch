@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "store": "demo-store",
+  "limits": {
+    "maxBlobBytes": 1073741824,
+    "maxExpandedLayerBytes": 2147483648
+  }
+}

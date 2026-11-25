@@ -1,0 +1,1 @@
+{"architecture":"arm64","os":"linux","variant":"v8","rootfs":{"type":"layers","diff_ids":["sha256:111ac5d521856086abd8a4bf8472a818941a090b2ce5ed9ca56351c3af48e3e3","sha256:03dbbacadab0cdb1f800c1317ab225274cfbaaec1f0c904d86dcfd86e7329718"]},"history":[{},{"empty_layer":true},{}]}
