@@ -32,7 +32,8 @@ diff         Compare recorded trees, metadata, and link groups of two snapshots
 inspect      Print a snapshot inventory and optionally verify the actual tree
 view-open    Acquire a lease and make a root directory available for mounting
 view-get     Read the details of an active lease
-view-close   Release a view by token
+view-renew   Extend an active lease, migrating a legacy v1 hold in place
+view-close   Release a view by token, optionally fenced to a lease term
 untag        Remove a local image reference
 pin          Keep a committed snapshot
 unpin        Remove a snapshot pin
@@ -61,7 +62,7 @@ var commands = map[string]command{
 	"status": status, "inspect": inspect, "verify-image": verifyImage, "verify-layout": verifyLayout,
 	"recover": recovery, "chain": chain,
 	"audit": audit, "diff": diff,
-	"view-open": openView, "view-get": getView, "view-close": closeView,
+	"view-open": openView, "view-get": getView, "view-renew": renewView, "view-close": closeView,
 	"untag": untag, "pin": pin, "unpin": unpin, "prune": prune,
 }
 

@@ -40,7 +40,8 @@ Place `-store DIR` and `-config FILE` before a command. [example-config.json](ex
 | `inspect -tag T -deep` | Report a root inventory and check the physical tree. Use `-chain ID` for an explicit ancestor. |
 | `diff -from-chain A -to-tag T` | Compare contents, link groups and metadata in two recorded inventories. |
 | `view-open -tag T -ttl 30m` | Acquire a lease on a fixed root. The receipt includes the absolute directory path. |
-| `view-get -token V` and `view-close -token V` | Inspect the leased root or release its hold. |
+| `view-renew -token V -key K -term N -ttl 30m` | Extend an active lease in place, migrating a legacy v1 hold on its first renewal. Same `-key` replays without re-extending. |
+| `view-get -token V` and `view-close -token V [-fence -term N]` | Inspect the leased root or release its hold, optionally fenced against a superseded term. |
 | `pin -name N -tag T` and `unpin -name N` | Keep or release an exact snapshot and its ancestors. |
 | `untag -tag T` | Remove a local image binding. |
 | `prune -dry-run` and `prune -grace 1h` | Preview or apply collection under a consistent catalog generation. |

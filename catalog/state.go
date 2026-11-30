@@ -13,6 +13,7 @@ import (
 const Version = 1
 const Policy = "linux-copy-v1"
 const MaxRecords = 100000
+const MaxRenewalKey = 64
 
 type RefBinding struct {
 	Tag        string     `json:"tag"`
@@ -47,10 +48,23 @@ type ViewLease struct {
 	SnapshotGeneration uint64     `json:"snapshotGeneration"`
 	CreatedNS          int64      `json:"createdNS"`
 	ExpiresNS          int64      `json:"expiresNS"`
+	// Term identifies the current hold generation of a token. Legacy v1
+	// leases read from older catalogs carry term zero; the first renewal
+	// migrates them to term one. RenewalKey records the idempotency key of
+	// the request that produced the current term, empty for legacy holds.
+	Term       uint64 `json:"term,omitempty"`
+	RenewedNS  int64  `json:"renewedNS,omitempty"`
+	RenewalKey string `json:"renewalKey,omitempty"`
 }
 
 func (l ViewLease) Active(now time.Time) bool {
 	return l.ExpiresNS > now.UnixNano()
+}
+
+// Legacy reports whether the record was written by the original v1
+// implementation and has not yet been migrated by a renewal.
+func (l ViewLease) Legacy() bool {
+	return l.Term == 0 && l.RenewedNS == 0 && l.RenewalKey == ""
 }
 
 type State struct {
@@ -88,6 +102,24 @@ func ValidToken(token string) bool {
 
 func ValidRootToken(token string) bool {
 	return ValidToken(token) && strings.HasPrefix(token, "root-")
+}
+
+func ValidViewToken(token string) bool {
+	return ValidToken(token) && strings.HasPrefix(token, "view-")
+}
+
+// ValidRenewalKey bounds the idempotency key carried by a renewal request so
+// the catalog stays canonical and free of control or separator characters.
+func ValidRenewalKey(key string) bool {
+	if key == "" || len(key) > MaxRenewalKey {
+		return false
+	}
+	for _, r := range key {
+		if r < 0x21 || r > 0x7e || r == ' ' || r == '"' || r == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 func checkLink(chain, parent, diff oci.Digest) bool {
@@ -135,6 +167,15 @@ func (s State) Validate() error {
 			!ValidRootToken(lease.SnapshotToken) || !s.validGeneration(lease.SnapshotGeneration) ||
 			lease.CreatedNS <= 0 || lease.ExpiresNS <= lease.CreatedNS {
 			return fmt.Errorf("invalid view lease %q", token)
+		}
+		switch {
+		case lease.Legacy():
+			// Original v1 record: no renewal metadata has been attached yet.
+		case lease.Term > 0 && lease.RenewedNS >= lease.CreatedNS && lease.RenewedNS > 0 &&
+			lease.ExpiresNS > lease.RenewedNS && ValidRenewalKey(lease.RenewalKey):
+			// Migrated record produced by an idempotent renewal request.
+		default:
+			return fmt.Errorf("invalid migrated view lease %q", token)
 		}
 	}
 	return nil

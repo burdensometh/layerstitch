@@ -29,6 +29,14 @@ The node has a single writer flock, `catalog.lock`. All cooperating processes ta
 - Prune identifies child-first snapshot retirements, commits retired physical tokens, removes only those directory tokens, then clears each retirement record. A retry can finish remaining records. The write lock spans mark and sweep. The grace policy retains young ready roots and their parents plus young unreferenced OCI blobs.
 - Reopened processes check the JSON and adoption witnesses. `audit` reports differences rather than mutating data. Publication, layer decode, lease bind and deletion expose optional test hooks and clock replacement through Go APIs.
 
+### View lease renewal and v1 migration
+
+A view lease is keyed by its token and binds one physical root generation. Original v1 lease records contain only `token`, `chain`, `snapshotToken`, `snapshotGeneration`, `createdNS` and `expiresNS`; they load unchanged and report a zero term until first renewed. A renewal keeps the same token, chain, snapshot token and creation time, then writes `term` (starting at one), `renewedNS`, a new `expiresNS` and the caller's idempotency `renewalKey`.
+
+Renewal never revives a dead hold: a token whose `expiresNS` has passed returns `ErrNotFound` and its record is not mutated. Until a legacy v1 token is renewed it stays protected by its original expiry. Each renewal request carries the term it observed. A request whose term differs from the stored term fails with `ErrConflict`, except that replaying the same idempotency key returns the recorded hold without extending it again, so a retried renewal cannot double-extend the deadline.
+
+`view-close` is optionally fenced to a term. A close carrying a superseded term is rejected with `ErrConflict` and leaves the renewed protection in place; omitting the fence preserves the original unconditional close behavior. Because reclaim marks a live view's exact root and walks the whole parent chain, a renewed lease keeps the original directories readable after a tag moves and the old OCI objects are swept, even once the original v1 expiry has passed.
+
 ## Ownership
 
 | Package | Production APIs |
@@ -38,5 +46,5 @@ The node has a single writer flock, `catalog.lock`. All cooperating processes ta
 | `layers` | `Decoder.Decode`, `Plan.Close`, parsed whiteout/entry records |
 | `roots` | `Store.Build`, `Store.RecheckPrepared`, `Scan`, `Compare` |
 | `catalog` | `Repository.View/Update`, `Tx.Bind/Prepare/Ready/Retire` |
-| `views` | `Service.Open/Get/Close` and exact snapshot selection |
+| `views` | `Service.Open/Renew/Get/Close` and exact snapshot selection |
 | `reclaim` | `Manager.Collect/Audit`, independent OCI and root reachability |

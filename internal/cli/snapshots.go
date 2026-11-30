@@ -78,17 +78,45 @@ func getView(a invocation, args []string) error {
 func closeView(a invocation, args []string) error {
 	f := a.flags()
 	token := f.String("token", "", "view token")
+	term := f.Uint64("term", 0, "fence to a specific lease term; requires -fence to take effect")
+	fenced := f.Bool("fence", false, "enable term fencing (a legacy v1 hold is term 0)")
 	if err := parse(f, args); err != nil {
 		return err
 	}
 	if !catalog.ValidToken(*token) {
 		return invalid("valid -token is required")
 	}
-	released, err := a.node.ViewService().Close(a.ctx, *token)
+	req := views.CloseRequest{Token: *token}
+	if *fenced {
+		req.IfTerm = term
+	}
+	released, err := a.node.ViewService().Close(a.ctx, req)
 	return a.emit(struct {
 		Token    string `json:"token"`
+		Fenced   bool   `json:"fenced"`
 		Released bool   `json:"released"`
-	}{*token, released}, err)
+	}{*token, *fenced, released}, err)
+}
+
+func renewView(a invocation, args []string) error {
+	f := a.flags()
+	token := f.String("token", "", "active view token")
+	ttl := f.Duration("ttl", views.DefaultTTL, "renewed lease duration")
+	key := f.String("key", "", "idempotency key for this renewal attempt")
+	term := f.Uint64("term", 0, "current lease term; legacy v1 holds start at term 0")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if !catalog.ValidToken(*token) {
+		return invalid("valid -token is required")
+	}
+	if *key == "" {
+		return invalid("a non-empty -key is required so retries do not extend twice")
+	}
+	result, err := a.node.ViewService().Renew(a.ctx, views.RenewRequest{
+		Token: *token, TTL: *ttl, Key: *key, IfTerm: *term,
+	})
+	return a.emit(result, err)
 }
 
 func pin(a invocation, args []string) error {
