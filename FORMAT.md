@@ -27,6 +27,7 @@ The node has a single writer flock, `catalog.lock`. All cooperating processes ta
 - Image tag roots keep all raw objects from the selected manifest closure and any ready layer prefixes.
 - Snapshot pins and unexpired views keep the exact root and its entire parent chain. These consumers do not rely on already-applied raw layer bytes.
 - Prune identifies child-first snapshot retirements, commits retired physical tokens, removes only those directory tokens, then clears each retirement record. A retry can finish remaining records. The write lock spans mark and sweep. The grace policy retains young ready roots and their parents plus young unreferenced OCI blobs.
+- An optional `maxRootBytes` budget caps the materialized charge: each ready root costs the logical bytes of its regular files with every hard-link group counted once. Unpack enforces the budget after publishing by retiring the earliest-ready evictable leaf roots — never a root held by an active view or pin, an ancestor of a retained root, or the chain just published — through the standard retired lifecycle, so evicted directory generations are never re-adopted. OCI objects and tags are unaffected: evicted tags remain exportable and re-unpack to the same ChainID and an equivalent inventory. When retained roots alone exceed the budget, the unpack receipt reports the shortfall.
 - Reopened processes check the JSON and adoption witnesses. `audit` reports differences rather than mutating data. Publication, layer decode, lease bind and deletion expose optional test hooks and clock replacement through Go APIs.
 
 ## Ownership
@@ -36,7 +37,7 @@ The node has a single writer flock, `catalog.lock`. All cooperating processes ta
 | `oci` | `OpenLayout`, `OpenRegistry`, `Resolve`, `Export`, `VerifyLayout` |
 | `content` | `Store.Import`, `Store.Copy`, `Store.List` |
 | `layers` | `Decoder.Decode`, `Plan.Close`, parsed whiteout/entry records |
-| `roots` | `Store.Build`, `Store.RecheckPrepared`, `Scan`, `Compare` |
+| `roots` | `Store.Build`, `Store.RecheckPrepared`, `Scan`, `Compare`, `Inventory.LogicalBytes` |
 | `catalog` | `Repository.View/Update`, `Tx.Bind/Prepare/Ready/Retire` |
 | `views` | `Service.Open/Get/Close` and exact snapshot selection |
 | `reclaim` | `Manager.Collect/Audit`, independent OCI and root reachability |

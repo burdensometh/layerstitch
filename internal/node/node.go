@@ -22,6 +22,7 @@ import (
 type Limits struct {
 	MaxBlob     int64 `json:"maxBlobBytes"`
 	MaxExpanded int64 `json:"maxExpandedLayerBytes"`
+	MaxRoots    int64 `json:"maxRootBytes"`
 }
 
 type Node struct {
@@ -29,6 +30,7 @@ type Node struct {
 	Content      content.Store
 	Roots        roots.Store
 	Decoder      layers.Decoder
+	RootBudget   int64
 	Now          func() time.Time
 	BeforeLease  func(context.Context, catalog.Snapshot) error
 	BeforeDelete func(context.Context, reclaim.Deletion) error
@@ -37,8 +39,8 @@ type Node struct {
 }
 
 func Open(dir string, limits Limits) (*Node, error) {
-	if dir == "" || limits.MaxExpanded < 0 || limits.MaxExpanded > 1<<40 {
-		return nil, fmt.Errorf("invalid store path or expanded layer limit")
+	if dir == "" || limits.MaxExpanded < 0 || limits.MaxExpanded > 1<<40 || limits.MaxRoots < 0 || limits.MaxRoots > 1<<40 {
+		return nil, fmt.Errorf("invalid store path or byte limit")
 	}
 	repo, err := catalog.Open(dir)
 	if err != nil {
@@ -52,7 +54,10 @@ func Open(dir string, limits Limits) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Node{Catalog: repo, Content: objects, Roots: store, Decoder: layers.Decoder{MaxExpanded: limits.MaxExpanded}}, nil
+	return &Node{
+		Catalog: repo, Content: objects, Roots: store, Decoder: layers.Decoder{MaxExpanded: limits.MaxExpanded},
+		RootBudget: limits.MaxRoots,
+	}, nil
 }
 
 type ImportReceipt struct {

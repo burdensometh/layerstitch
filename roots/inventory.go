@@ -54,6 +54,19 @@ func InventoryDigest(bytes []byte) oci.Digest {
 	return oci.DigestFromHash(prefixed.Sum(nil))
 }
 
+// LogicalBytes reports the materialization charge of the root: the logical
+// size of every regular file, counting each hard-link group only once.
+func (i Inventory) LogicalBytes() int64 {
+	var total int64
+	for _, item := range i.Entries {
+		if item.Kind != layers.File || item.LinkGroup != "" && item.LinkGroup != item.Path {
+			continue
+		}
+		total += item.Bytes
+	}
+	return total
+}
+
 func (i Inventory) Validate() error {
 	if i.Version != InventoryVersion || len(i.Entries) == 0 || len(i.Entries) > layers.MaxEntries || i.Entries[0].Path != "." ||
 		i.Entries[0].Kind != layers.Directory {

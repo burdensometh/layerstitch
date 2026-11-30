@@ -3,6 +3,7 @@
   "store": "demo-store",
   "limits": {
     "maxBlobBytes": 1073741824,
-    "maxExpandedLayerBytes": 2147483648
+    "maxExpandedLayerBytes": 2147483648,
+    "maxRootBytes": 17179869184
   }
 }

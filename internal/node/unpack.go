@@ -29,6 +29,7 @@ type UnpackReceipt struct {
 	Built   int                `json:"built"`
 	Reused  int                `json:"reused"`
 	Layers  []LayerReceipt     `json:"layers"`
+	Budget  *BudgetReport      `json:"budget,omitempty"`
 }
 
 func (n *Node) Unpack(ctx context.Context, tag string) (UnpackReceipt, error) {
@@ -45,18 +46,23 @@ func (n *Node) Unpack(ctx context.Context, tag string) (UnpackReceipt, error) {
 				return err
 			}
 			result.append(part)
-			return nil
-		}
-		var parent oci.Digest
-		for i, desc := range image.Layers {
-			diff := image.Diffs[i]
-			chain := oci.Extend(parent, diff)
-			part, err := n.unpackLayer(ctx, tx, image.Manifest.Digest, chain, parent, diff, desc)
-			if err != nil {
-				return fmt.Errorf("layer %d (%s): %w", i, desc.Digest, err)
+		} else {
+			var parent oci.Digest
+			for i, desc := range image.Layers {
+				diff := image.Diffs[i]
+				chain := oci.Extend(parent, diff)
+				part, err := n.unpackLayer(ctx, tx, image.Manifest.Digest, chain, parent, diff, desc)
+				if err != nil {
+					return fmt.Errorf("layer %d (%s): %w", i, desc.Digest, err)
+				}
+				result.append(part)
+				parent = chain
 			}
-			result.append(part)
-			parent = chain
+		}
+		if n.RootBudget > 0 {
+			budget, err := n.enforceBudget(ctx, tx, result.Chain)
+			result.Budget = &budget
+			return err
 		}
 		return nil
 	})

@@ -51,6 +51,9 @@ func Archive(entries []Entry) ([]byte, error) {
 		}
 		header := &tar.Header{
 			Typeflag: kind, Name: spec.Name, Linkname: spec.Link, Mode: mode, ModTime: Time, Format: tar.FormatPAX, Xattrs: spec.Xattrs,
+			// Owned by the caller so unprivileged runs need no chown. As
+			// root this is uid/gid 0, matching the historical fixture bytes.
+			Uid: os.Geteuid(), Gid: os.Getegid(),
 		}
 		if kind == tar.TypeReg {
 			header.Size = int64(len(spec.Data))

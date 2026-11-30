@@ -26,7 +26,7 @@ Benchmarks cover a 513-descriptor platform lookup, verified gzip expansion and t
 
 ## Commands
 
-Place `-store DIR` and `-config FILE` before a command. [example-config.json](example-config.json) defines the blob and expanded-layer byte limits. Paths inside the JSON configuration resolve relative to the file. Each operation prints a JSON receipt. Usage errors exit 2 and operational failures exit 1. Commands with partial progress include the completed steps in their receipts.
+Place `-store DIR` and `-config FILE` before a command. [example-config.json](example-config.json) defines the blob and expanded-layer byte limits and the materialized-root budget. Paths inside the JSON configuration resolve relative to the file. Each operation prints a JSON receipt. Usage errors exit 2 and operational failures exit 1. Commands with partial progress include the completed steps in their receipts.
 
 | Entry | Effect |
 | --- | --- |
@@ -52,5 +52,9 @@ A `view-open` receipt gives a mount source directory. On a host with mount permi
 ## Image scope and storage
 
 Platform resolution follows index order and verifies the selected config. OCI schema 2 index/manifest and Linux image config are supported, with bounded nesting. Plain tar and gzip layers are materialized. Unknown index descriptors are skipped during image selection. Unknown layer encodings in a selected manifest can be stored and exported as opaque bytes, with an explicit unpack error. See [OCI rules](FORMAT.md) for limits, tar subset, object storage and recovery.
+
+## Materialized-root budget
+
+The optional `maxRootBytes` limit caps only materialized snapshots; stored OCI content is never budgeted. Each ready root is charged the logical bytes of its regular files, counting every hard-link group in the root once. When an unpack pushes the total charge over the budget, the node retires the earliest-ready evictable leaf roots and removes their directories, so long-idle images release their root filesystems. Roots held by an active view or a pin, and ancestors of any retained root, are always kept, as is the chain just unpacked. If retained roots alone exceed the budget, the unpack receipt reports the shortfall. Evicted tags keep their full OCI closure: they stay exportable, and a later unpack rebuilds the original ChainID with an equivalent root inventory under fresh directory tokens. Evicted directory generations are never adopted again.
 
 [The design-to-code map](FORMAT.md#ownership) identifies the seven product modules. [testdata/README.md](testdata/README.md) explains how the checked-in OCI and native persistent v1 samples were generated and how to reopen them.
