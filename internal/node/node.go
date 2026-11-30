@@ -25,15 +25,16 @@ type Limits struct {
 }
 
 type Node struct {
-	Catalog      catalog.Repository
-	Content      content.Store
-	Roots        roots.Store
-	Decoder      layers.Decoder
-	Now          func() time.Time
-	BeforeLease  func(context.Context, catalog.Snapshot) error
-	BeforeDelete func(context.Context, reclaim.Deletion) error
-	AfterRetire  func(context.Context, catalog.Snapshot) error
-	AfterDelete  func(context.Context, reclaim.Deletion) error
+	Catalog           catalog.Repository
+	Content           content.Store
+	Roots             roots.Store
+	Decoder           layers.Decoder
+	Now               func() time.Time
+	BeforeLease       func(context.Context, catalog.Snapshot) error
+	BeforeDelete      func(context.Context, reclaim.Deletion) error
+	BeforeDiffPublish func(context.Context) error
+	AfterRetire       func(context.Context, catalog.Snapshot) error
+	AfterDelete       func(context.Context, reclaim.Deletion) error
 }
 
 func Open(dir string, limits Limits) (*Node, error) {

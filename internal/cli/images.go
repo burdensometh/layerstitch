@@ -98,6 +98,36 @@ func exportLayout(a invocation, args []string) error {
 	return a.emit(result, err)
 }
 
+func exportDiff(a invocation, args []string) error {
+	f := a.flags()
+	var from, to reference
+	f.StringVar(&from.tag, "from-tag", "", "parent root by image tag")
+	f.StringVar(&from.chain, "from-chain", "", "parent root by chain digest")
+	f.StringVar(&to.tag, "to-tag", "", "child root by image tag")
+	f.StringVar(&to.chain, "to-chain", "", "child root by chain digest")
+	destination := f.String("out", "", "new OCI Layout directory")
+	label := f.String("tag", "diff", "image label recorded in the exported index")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if *destination == "" {
+		return invalid("-out is required")
+	}
+	if !oci.SafeName(*label) {
+		return invalid("invalid -tag label")
+	}
+	parent, err := from.target()
+	if err != nil {
+		return invalid("select the parent root with one of -from-tag or -from-chain")
+	}
+	child, err := to.target()
+	if err != nil {
+		return invalid("select the child root with one of -to-tag or -to-chain")
+	}
+	result, err := a.node.ExportDiff(a.ctx, parent, child, *destination, *label)
+	return a.emit(result, err)
+}
+
 func tagFlag(a invocation, args []string) (string, error) {
 	f := a.flags()
 	value := f.String("tag", "", "local image tag")

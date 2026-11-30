@@ -14,7 +14,7 @@ go test ./...
 sh scripts/demo.sh demo-output
 ```
 
-The demo starts a fixture Distribution server on loopback, pulls amd64, then imports an alternative encoding of the same layer. It verifies two cold snapshots, two warm reuses and the actual root bytes, link identities and mode. It moves the tag to arm64 while leasing the old root, runs a dry-run and two prune passes, then exports the new OCI closure and imports it into a different store. It also reopens the included v1 store snapshot. The demo directory retains receipts, physical roots and OCI layouts.
+The demo starts a fixture Distribution server on loopback, pulls amd64, then imports an alternative encoding of the same layer. It verifies two cold snapshots, two warm reuses and the actual root bytes, link identities and mode. It moves the tag to arm64 while leasing the old root, exports a root-to-root diff layer twice to show identical bytes, diffID and manifest digest, runs a dry-run and two prune passes, then exports the new OCI closure and imports it into a different store. It also reopens the included v1 store snapshot. The demo directory retains receipts, physical roots and OCI layouts.
 
 ```sh
 go test -race ./...
@@ -33,6 +33,7 @@ Place `-store DIR` and `-config FILE` before a command. [example-config.json](ex
 | `import -layout L -ref REF -tag T -platform linux/amd64` | Select a local OCI image. Omit `-ref` to start at the top index. |
 | `pull -registry http://127.0.0.1:PORT -repository REPO -ref REF -tag T` | Resolve one tag or digest over the local Distribution read API. |
 | `export -tags T,U -out NEW` | Publish a new complete OCI Layout for selected local tags. |
+| `export-diff -from-chain A -to-chain B -out NEW` | Publish a new OCI Layout carrying one deterministic diff layer between adjacent ready roots. |
 | `verify-layout -layout L` | Verify all objects reachable from an OCI layout index. |
 | `verify-image -tag T` | Verify stored manifest, config and layer descriptor bytes. |
 | `unpack -tag T` | Verify compressed bytes and diffIDs, apply changesets, and report reused roots. |

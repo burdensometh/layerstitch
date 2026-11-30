@@ -47,6 +47,18 @@ fc chain -tag stable -deep >"$work/chain.json"
 fc untag -tag alias >"$work/untag-alias.json"
 fc import -layout "$root/testdata/v1" -ref arm64 -tag stable -platform linux/arm64/v8 >"$work/moved.json"
 fc unpack -tag stable >"$work/arm.json"
+fc inspect -tag stable >"$work/arm-inspect.json"
+leaf=$(json_field chain "$work/arm-inspect.json")
+base=$(json_field parent "$work/arm-inspect.json")
+test -n "$leaf" && test -n "$base"
+fc export-diff -from-chain "$base" -to-chain "$leaf" -out "$work/diff-layout" -tag arm-diff >"$work/export-diff.json"
+fc verify-layout -layout "$work/diff-layout" >"$work/verify-diff-layout.json"
+fc export-diff -from-chain "$base" -to-chain "$leaf" -out "$work/diff-layout-2" -tag arm-diff >"$work/export-diff-2.json"
+test "$(json_field diffID "$work/export-diff.json")" = "$(json_field diffID "$work/export-diff-2.json")"
+test "$(json_field manifest "$work/export-diff.json")" = "$(json_field manifest "$work/export-diff-2.json")"
+diffhex=$(json_field diffID "$work/export-diff.json" | sed 's/^sha256://')
+test -n "$diffhex"
+cmp "$work/diff-layout/blobs/sha256/$diffhex" "$work/diff-layout-2/blobs/sha256/$diffhex"
 fc prune -dry-run >"$work/prune-preview.json"
 fc prune >"$work/prune-with-view.json"
 fc view-get -token "$token" >"$work/held.json"
