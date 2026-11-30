@@ -70,4 +70,19 @@ tar --no-same-owner --xattrs -xf "$root/testdata/v1-store.tar" -C "$work/histori
 "$binary" -store "$work/historical/store" unpack -tag demo >"$work/historical-v1.json"
 grep -F '"built":0,"reused":2' "$work/historical-v1.json"
 "$binary" verify-layout -layout "$work/historical/oci-export" >"$work/historical-layout.json"
+if fc import -layout "$root/testdata/v1" -tag strict-amd -platform linux/amd64 -strict >"$work/strict-ambiguous.json" 2>"$work/strict-ambiguous.err"; then
+    echo "ambiguous strict import unexpectedly succeeded" >&2
+    exit 1
+fi
+grep -o '"outcome":"ambiguous"' "$work/strict-ambiguous.json"
+if fc import -layout "$root/testdata/v1" -tag strict-none -platform linux/ppc64le -strict >"$work/strict-none.json" 2>"$work/strict-none.err"; then
+    echo "unmatched strict import unexpectedly succeeded" >&2
+    exit 1
+fi
+grep -o '"outcome":"none"' "$work/strict-none.json"
+fc import -layout "$root/testdata/v1" -tag strict-arm -platform linux/arm64/v8 -strict >"$work/strict-arm.json"
+grep -o '"outcome":"selected"' "$work/strict-arm.json"
+fc status >"$work/status.json"
+! grep -q strict-amd "$work/status.json"
+! grep -q strict-none "$work/status.json"
 printf 'LayerStitch demonstration passed. Receipts and layouts: %s\n' "$work"

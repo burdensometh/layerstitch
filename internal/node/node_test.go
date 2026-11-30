@@ -52,7 +52,7 @@ func platform(t testing.TB, value string) oci.Platform {
 
 func importImage(t testing.TB, n *node.Node, path, ref, tag, target string) node.ImportReceipt {
 	t.Helper()
-	r, err := n.ImportLayout(context.Background(), path, ref, tag, platform(t, target))
+	r, err := n.ImportLayout(context.Background(), path, ref, tag, platform(t, target), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestPullLayoutUnpackAndRootMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := n.Import(ctx, registry, "stable", "app", platform(t, "linux/amd64"))
+	r, err := n.Import(ctx, registry, "stable", "app", platform(t, "linux/amd64"), false)
 	if err != nil || r.Binding.Manifest != data.AMD.Digest || r.WrittenObjects != 4 {
 		t.Fatalf("registry import %+v %v", r, err)
 	}
@@ -259,13 +259,73 @@ func TestImportFailurePreservesOldTag(t *testing.T) {
 	a := importImage(t, n, path, "amd64", "stable", "linux/amd64")
 	fault := errors.New("after verifying new CAS blob")
 	n.Content.BeforePublish = func(context.Context, oci.Descriptor) error { return fault }
-	_, err := n.ImportLayout(ctx, path, "arm64", "stable", platform(t, "linux/arm64/v8"))
+	_, err := n.ImportLayout(ctx, path, "arm64", "stable", platform(t, "linux/arm64/v8"), false)
 	if !errors.Is(err, fault) {
 		t.Fatalf("fault not seen: %v", err)
 	}
 	stat, err := n.Status(ctx)
 	if err != nil || len(stat.Tags) != 1 || stat.Tags[0].Binding != a.Binding || stat.Tags[0].Binding.Manifest != data.AMD.Digest {
 		t.Fatalf("old publication changed %+v %v", stat, err)
+	}
+}
+
+func TestStrictImportFailureKeepsTagAndExportAfterReopen(t *testing.T) {
+	ctx := context.Background()
+	n, data, path := nodeWithFixture(t)
+	a := importImage(t, n, path, "amd64", "stable", "linux/amd64")
+	// An ambiguous strict selection fails without moving the existing tag.
+	ambiguous, err := n.ImportLayout(ctx, path, "", "stable", platform(t, "linux/amd64"), true)
+	if !errors.Is(err, oci.ErrAmbiguous) || ambiguous.Selection.Outcome != oci.SelectionAmbiguous ||
+		len(ambiguous.Selection.Candidates) != 3 {
+		t.Fatalf("ambiguous receipt %+v: %v", ambiguous, err)
+	}
+	// A selection with no match fails differently from an ambiguous one.
+	none, err := n.ImportLayout(ctx, path, "", "stable", platform(t, "linux/ppc64le"), true)
+	if !errors.Is(err, oci.ErrNotFound) || errors.Is(err, oci.ErrAmbiguous) ||
+		none.Selection.Outcome != oci.SelectionNone || len(none.Selection.Candidates) != 0 {
+		t.Fatalf("no-match receipt %+v: %v", none, err)
+	}
+	stat, err := n.Status(ctx)
+	if err != nil || len(stat.Tags) != 1 || stat.Tags[0].Binding != a.Binding || stat.Tags[0].Binding.Manifest != data.AMD.Digest {
+		t.Fatalf("old publication changed %+v %v", stat, err)
+	}
+	// After a restart the original manifest still exports.
+	reopen, err := node.Open(n.Catalog.Directory, node.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "layout")
+	if _, err := reopen.Export(ctx, out, []string{"stable"}); err != nil {
+		t.Fatal(err)
+	}
+	verifyOCI(t, out, data.AMD.Digest)
+}
+
+func TestStrictPullReceiptExplainsSelection(t *testing.T) {
+	ctx := context.Background()
+	n, data, _ := nodeWithFixture(t)
+	source := httptest.NewServer(data.Registry())
+	defer source.Close()
+	registry, err := oci.OpenRegistry(source.URL, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ambiguous, err := n.Import(ctx, registry, "stable", "app", platform(t, "linux/amd64"), true)
+	if !errors.Is(err, oci.ErrAmbiguous) || ambiguous.Selection.Outcome != oci.SelectionAmbiguous ||
+		len(ambiguous.Selection.Candidates) != 3 || ambiguous.Selection.Candidates[0].Manifest != data.AMD.Digest {
+		t.Fatalf("ambiguous pull receipt %+v: %v", ambiguous, err)
+	}
+	selected, err := n.Import(ctx, registry, "stable", "app", platform(t, "linux/arm64/v8"), true)
+	if err != nil || selected.Binding.Manifest != data.ARM.Digest ||
+		selected.Selection.Outcome != oci.SelectionSelected || selected.Selection.Selected != data.ARM.Digest ||
+		len(selected.Selection.Candidates) != 1 {
+		t.Fatalf("strict pull receipt %+v: %v", selected, err)
+	}
+	lenient, err := n.Import(ctx, registry, "stable", "first", platform(t, "linux/amd64"), false)
+	if err != nil || lenient.Binding.Manifest != data.AMD.Digest ||
+		lenient.Selection.Outcome != oci.SelectionSelected || lenient.Selection.Strict ||
+		lenient.Selection.Selected != data.AMD.Digest {
+		t.Fatalf("lenient pull receipt %+v: %v", lenient, err)
 	}
 }
 

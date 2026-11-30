@@ -29,6 +29,7 @@ var (
 	ErrInvalid     = errors.New("invalid OCI object")
 	ErrNotFound    = errors.New("OCI object not found")
 	ErrUnsupported = errors.New("unsupported OCI contract")
+	ErrAmbiguous   = errors.New("ambiguous OCI platform selection")
 )
 
 type Digest string

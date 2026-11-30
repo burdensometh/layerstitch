@@ -13,12 +13,14 @@ type selector struct {
 	ref      string
 	tag      string
 	platform string
+	strict   bool
 }
 
 func (s *selector) flags(f *flag.FlagSet) {
 	f.StringVar(&s.ref, "ref", "", "source tag or exact digest")
 	f.StringVar(&s.tag, "tag", "", "local binding name")
 	f.StringVar(&s.platform, "platform", "linux/"+runtime.GOARCH, "target linux/arch[/variant]")
+	f.BoolVar(&s.strict, "strict", false, "fail unless exactly one distinct manifest matches the platform")
 }
 
 func (s selector) target() (oci.Platform, error) {
@@ -47,7 +49,7 @@ func importLayout(a invocation, args []string) error {
 	if err != nil {
 		return err
 	}
-	result, err := a.node.ImportLayout(a.ctx, *path, choice.ref, choice.tag, platform)
+	result, err := a.node.ImportLayout(a.ctx, *path, choice.ref, choice.tag, platform, choice.strict)
 	return a.emit(result, err)
 }
 
@@ -71,7 +73,7 @@ func pull(a invocation, args []string) error {
 	if err != nil {
 		return usageError{err}
 	}
-	result, err := a.node.Import(a.ctx, source, choice.ref, choice.tag, platform)
+	result, err := a.node.Import(a.ctx, source, choice.ref, choice.tag, platform, choice.strict)
 	return a.emit(result, err)
 }
 

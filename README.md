@@ -30,8 +30,8 @@ Place `-store DIR` and `-config FILE` before a command. [example-config.json](ex
 
 | Entry | Effect |
 | --- | --- |
-| `import -layout L -ref REF -tag T -platform linux/amd64` | Select a local OCI image. Omit `-ref` to start at the top index. |
-| `pull -registry http://127.0.0.1:PORT -repository REPO -ref REF -tag T` | Resolve one tag or digest over the local Distribution read API. |
+| `import -layout L -ref REF -tag T -platform linux/amd64` | Select a local OCI image. Omit `-ref` to start at the top index. Add `-strict` to reject ambiguous platform matches. |
+| `pull -registry http://127.0.0.1:PORT -repository REPO -ref REF -tag T` | Resolve one tag or digest over the local Distribution read API. Supports the same `-platform` and `-strict` selection as `import`. |
 | `export -tags T,U -out NEW` | Publish a new complete OCI Layout for selected local tags. |
 | `verify-layout -layout L` | Verify all objects reachable from an OCI layout index. |
 | `verify-image -tag T` | Verify stored manifest, config and layer descriptor bytes. |
@@ -51,6 +51,6 @@ A `view-open` receipt gives a mount source directory. On a host with mount permi
 
 ## Image scope and storage
 
-Platform resolution follows index order and verifies the selected config. OCI schema 2 index/manifest and Linux image config are supported, with bounded nesting. Plain tar and gzip layers are materialized. Unknown index descriptors are skipped during image selection. Unknown layer encodings in a selected manifest can be stored and exported as opaque bytes, with an explicit unpack error. See [OCI rules](FORMAT.md) for limits, tar subset, object storage and recovery.
+Platform resolution follows index order and verifies the selected config. An explicit request variant only accepts leaves whose config carries the same variant. With `-strict`, import and pull instead require exactly one distinct matching manifest: repeated references to one digest count once, several distinct matches fail as ambiguous, and no match fails as not found. Both receipts carry a `selection` object with the requested platform, the outcome (`selected`, `none`, or `ambiguous`), and candidate summaries, so a failed import explains which of the two failure kinds occurred. A failed selection never moves an existing tag. OCI schema 2 index/manifest and Linux image config are supported, with bounded nesting. Plain tar and gzip layers are materialized. Unknown index descriptors are skipped during image selection. Unknown layer encodings in a selected manifest can be stored and exported as opaque bytes, with an explicit unpack error. See [OCI rules](FORMAT.md) for limits, tar subset, object storage and recovery.
 
 [The design-to-code map](FORMAT.md#ownership) identifies the seven product modules. [testdata/README.md](testdata/README.md) explains how the checked-in OCI and native persistent v1 samples were generated and how to reopen them.

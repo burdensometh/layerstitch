@@ -60,24 +60,25 @@ type ImportReceipt struct {
 	Platform       oci.Platform       `json:"platform"`
 	Chain          oci.Digest         `json:"chain"`
 	Layers         int                `json:"layers"`
+	Selection      oci.Selection      `json:"selection"`
 	WrittenObjects int                `json:"writtenObjects"`
 	ReusedObjects  int                `json:"reusedObjects"`
 	WrittenBytes   int64              `json:"writtenBytes"`
 }
 
-func (n *Node) Import(ctx context.Context, source oci.Source, from, tag string, platform oci.Platform) (ImportReceipt, error) {
+func (n *Node) Import(ctx context.Context, source oci.Source, from, tag string, platform oci.Platform, strict bool) (ImportReceipt, error) {
 	if !oci.SafeName(tag) {
 		return ImportReceipt{}, fmt.Errorf("invalid target image tag %q", tag)
 	}
-	image, metadata, err := oci.Resolve(ctx, source, from, platform)
+	image, metadata, selection, err := oci.Select(ctx, source, from, platform, strict)
 	if err != nil {
-		return ImportReceipt{}, err
+		return ImportReceipt{Selection: selection}, err
 	}
 	target, err := oci.Chain(image.Diffs)
 	if err != nil {
-		return ImportReceipt{}, err
+		return ImportReceipt{Selection: selection}, err
 	}
-	result := ImportReceipt{Platform: image.Platform, Chain: target, Layers: len(image.Layers)}
+	result := ImportReceipt{Platform: image.Platform, Chain: target, Layers: len(image.Layers), Selection: selection}
 	err = n.Catalog.Update(ctx, func(tx *catalog.Tx) error {
 		seen := map[oci.Digest]bool{}
 		for _, desc := range image.Closure() {
@@ -193,10 +194,10 @@ func (n *Node) sourceLayout(path string) (oci.Layout, error) {
 	return oci.OpenLayout(abs)
 }
 
-func (n *Node) ImportLayout(ctx context.Context, path, from, tag string, platform oci.Platform) (ImportReceipt, error) {
+func (n *Node) ImportLayout(ctx context.Context, path, from, tag string, platform oci.Platform, strict bool) (ImportReceipt, error) {
 	source, err := n.sourceLayout(path)
 	if err != nil {
 		return ImportReceipt{}, err
 	}
-	return n.Import(ctx, source, from, tag, platform)
+	return n.Import(ctx, source, from, tag, platform, strict)
 }

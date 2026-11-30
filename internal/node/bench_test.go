@@ -112,7 +112,7 @@ func BenchmarkSharedParentBranches(b *testing.B) {
 		m := d.Manifest(p, []oci.Descriptor{baseDesc, subDesc}, []oci.Digest{oci.Sum(base), oci.Sum(sub)})
 		d.Top = d.Index(m)
 		tag := fmt.Sprintf("branch-%d", i)
-		res, err := n.Import(ctx, &memorySource{fixture: d}, "", tag, p)
+		res, err := n.Import(ctx, &memorySource{fixture: d}, "", tag, p, false)
 		if err != nil {
 			b.Fatal(err)
 		}
