@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"layerstitch/catalog"
 	"layerstitch/layers"
@@ -19,6 +20,9 @@ type LayerReceipt struct {
 	Inventory         oci.Digest `json:"inventoryDigest"`
 	Entries           int        `json:"entries"`
 	ExpandedBytes     int64      `json:"expandedBytes"`
+	TempDiskBytes     int64      `json:"tempDiskBytes"`
+	ExtraReads        int        `json:"extraReads"`
+	Streaming         bool       `json:"streaming"`
 	ParentCopiedBytes int64      `json:"parentCopiedBytes"`
 	Reused            bool       `json:"reused"`
 }
@@ -76,20 +80,20 @@ func (r *UnpackReceipt) append(item LayerReceipt) {
 func (n *Node) unpackLayer(ctx context.Context, tx *catalog.Tx, manifest, chain, parent, diff oci.Digest, desc oci.Descriptor) (result LayerReceipt, retErr error) {
 	result = LayerReceipt{Chain: chain, Parent: parent, DiffID: diff, Descriptor: desc.Digest}
 	var plan layers.Plan
+	streaming := false
 	if desc.Digest != "" {
-		reader, err := n.Content.OpenBlob(desc)
+		// DecodeStream verifies the compressed digest, the full diffID and the
+		// tar entry order in one pass without materializing the expanded tar.
+		// File bytes are replayed later straight from the stored OCI blob, so a
+		// ready chain still pays the verification read but writes no scratch.
+		open := func() (io.ReadCloser, error) { return n.Content.OpenBlob(desc) }
+		var err error
+		plan, err = n.Decoder.DecodeStream(ctx, desc, diff, open)
 		if err != nil {
 			return result, err
 		}
-		plan, err = n.Decoder.Decode(ctx, desc, diff, reader, n.Roots.Scratch())
-		closeErr := reader.Close()
-		if err := errors.Join(err, closeErr); err != nil {
-			if plan.Archive != nil {
-				_ = plan.Close()
-			}
-			return result, err
-		}
 		defer func() { retErr = errors.Join(retErr, plan.Close()) }()
+		streaming = plan.Streaming()
 		result.ExpandedBytes = plan.Expanded
 	}
 	if prior, ok := tx.State.Snapshots[chain]; ok {
@@ -121,5 +125,8 @@ func (n *Node) unpackLayer(ctx context.Context, tx *catalog.Tx, manifest, chain,
 		return result, err
 	}
 	result.Token, result.Inventory, result.Entries, result.ParentCopiedBytes = ready.Token, ready.Inventory, built.Entries, built.CopiedBytes
+	result.Streaming = streaming
+	result.TempDiskBytes = built.TempBytes
+	result.ExtraReads = built.ExtraReads
 	return result, nil
 }

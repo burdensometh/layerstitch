@@ -22,7 +22,7 @@ go vet ./...
 go test ./internal/node -run '^$' -bench . -benchmem -benchtime=300ms -count=3
 ```
 
-Benchmarks cover a 513-descriptor platform lookup, verified gzip expansion and tar replay, write amplification for shared-parent root branches, and a 64-tag shared closure in pruning. The bench harness checks the selected manifest, layer identity, copied bytes or reachability while measuring.
+Benchmarks cover a 513-descriptor platform lookup, materialized gzip expansion and tar replay, streaming apply of a large gzip layer, write amplification for shared-parent root branches, and a 64-tag shared closure in pruning. The bench harness checks the selected manifest, layer identity, copied bytes, scratch bytes or reachability while measuring.
 
 ## Commands
 
@@ -51,6 +51,6 @@ A `view-open` receipt gives a mount source directory. On a host with mount permi
 
 ## Image scope and storage
 
-Platform resolution follows index order and verifies the selected config. OCI schema 2 index/manifest and Linux image config are supported, with bounded nesting. Plain tar and gzip layers are materialized. Unknown index descriptors are skipped during image selection. Unknown layer encodings in a selected manifest can be stored and exported as opaque bytes, with an explicit unpack error. See [OCI rules](FORMAT.md) for limits, tar subset, object storage and recovery.
+Platform resolution follows index order and verifies the selected config. OCI schema 2 index/manifest and Linux image config are supported, with bounded nesting. Plain tar and gzip layers are verified in a single streaming pass and applied straight from the stored blob, so no full expanded tar is written to scratch. Unknown index descriptors are skipped during image selection. Unknown layer encodings in a selected manifest can be stored and exported as opaque bytes, with an explicit unpack error. See [OCI rules](FORMAT.md) for limits, tar subset, object storage and recovery.
 
 [The design-to-code map](FORMAT.md#ownership) identifies the seven product modules. [testdata/README.md](testdata/README.md) explains how the checked-in OCI and native persistent v1 samples were generated and how to reopen them.

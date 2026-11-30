@@ -105,6 +105,8 @@ type BuildReceipt struct {
 	Inventory   oci.Digest
 	Entries     int
 	CopiedBytes int64
+	TempBytes   int64
+	ExtraReads  int
 }
 
 func (s Store) Build(ctx context.Context, prepared catalog.PreparedUnpack, parent *catalog.Snapshot, plan layers.Plan) (BuildReceipt, error) {
@@ -122,7 +124,7 @@ func (s Store) Build(ctx context.Context, prepared catalog.PreparedUnpack, paren
 		return BuildReceipt{}, err
 	}
 	tree := newTree(root)
-	receipt := BuildReceipt{}
+	receipt := BuildReceipt{TempBytes: plan.TemporaryBytes()}
 	if parent != nil {
 		source, inventory, err := s.Read(*parent)
 		if err != nil {
@@ -133,9 +135,18 @@ func (s Store) Build(ctx context.Context, prepared catalog.PreparedUnpack, paren
 			return receipt, err
 		}
 	}
-	if err := tree.apply(ctx, plan); err != nil {
+	// A streamed plan was verified without an expanded tar on disk. Replay it
+	// only when file contents must be moved; metadata-only layers apply from
+	// the already-parsed entry list without another descriptor read.
+	if plan.Streaming() && plan.HasFileEntries() {
+		err = tree.applyStream(ctx, plan)
+	} else {
+		err = tree.apply(ctx, plan)
+	}
+	if err != nil {
 		return receipt, err
 	}
+	receipt.ExtraReads = plan.ExtraReads()
 	if err := tree.finalize(ctx); err != nil {
 		return receipt, err
 	}

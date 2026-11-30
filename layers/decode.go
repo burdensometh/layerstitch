@@ -29,6 +29,8 @@ type Plan struct {
 	Expanded  int64
 	Entries   []Entry
 	Whiteouts []Whiteout
+	tempBytes int64
+	stream    *streamSource
 }
 
 func (p Plan) Close() error {
@@ -77,7 +79,9 @@ func (d Decoder) Decode(ctx context.Context, descriptor oci.Descriptor, want oci
 		}
 	}()
 	diff := sha256.New()
-	plan.Expanded, err = io.Copy(io.MultiWriter(archive, diff), io.LimitReader(payload, limit+1))
+	counter := &byteCounter{}
+	plan.Expanded, err = io.Copy(io.MultiWriter(archive, diff, counter), io.LimitReader(payload, limit+1))
+	plan.tempBytes = counter.bytes
 	if err != nil {
 		return Plan{}, fmt.Errorf("decompress %s: %w", descriptor.Digest, err)
 	}
@@ -105,31 +109,9 @@ func (d Decoder) Decode(ctx context.Context, descriptor oci.Descriptor, want oci
 	if err := parse(ctx, tar.NewReader(archive), archive, &plan); err != nil {
 		return Plan{}, err
 	}
-	if err := validateTail(ctx, archive); err != nil {
+	if err := drainZeroPadding(ctx, archive); err != nil {
 		return Plan{}, err
 	}
 	done = true
 	return plan, nil
-}
-
-// A concatenated second tar is not a single OCI changeset; zero block padding is.
-func validateTail(ctx context.Context, src io.Reader) error {
-	buf := make([]byte, 32768)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, err := src.Read(buf)
-		for _, b := range buf[:n] {
-			if b != 0 {
-				return fmt.Errorf("%w: nonzero bytes after tar end", oci.ErrInvalid)
-			}
-		}
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
 }

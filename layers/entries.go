@@ -77,6 +77,25 @@ func Path(name string) (string, error) {
 }
 
 func parse(ctx context.Context, reader *tar.Reader, archive *os.File, plan *Plan) error {
+	return scanEntries(ctx, reader, func(name string, _ *tar.Header, entry *Entry, file io.Reader) error {
+		offset, err := archive.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return err
+		}
+		entry.Offset = offset
+		if file != nil {
+			// Drain real data so offsets correspond to the archive file.
+			_, err = io.Copy(io.Discard, file)
+		}
+		return err
+	}, plan)
+}
+
+// scanEntries walks a tar stream once, validating names and ordering. Whiteouts
+// are always collected; for a non-nil entry the callback receives the entry and,
+// for regular files, a reader positioned at the file data. Every member is
+// skipped cleanly before the next header, so callers see the same order.
+func scanEntries(ctx context.Context, reader *tar.Reader, visit func(string, *tar.Header, *Entry, io.Reader) error, plan *Plan) error {
 	seen := map[string]bool{}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -92,43 +111,69 @@ func parse(ctx context.Context, reader *tar.Reader, archive *os.File, plan *Plan
 		if len(seen) >= MaxEntries {
 			return fmt.Errorf("%w: too many layer entries", oci.ErrInvalid)
 		}
-		name, err := Path(h.Name)
+		name, err := headerName(h)
 		if err != nil {
 			return err
-		}
-		for _, parent := range strings.Split(path.Dir(name), "/") {
-			if strings.HasPrefix(parent, ".wh.") {
-				return fmt.Errorf("%w: archive entry under reserved whiteout path %q", oci.ErrInvalid, name)
-			}
 		}
 		if seen[name] {
 			return fmt.Errorf("%w: repeated archive path %q", oci.ErrInvalid, name)
 		}
 		seen[name] = true
-		if strings.HasPrefix(path.Base(name), ".wh.") {
-			whiteout, err := whiteoutEntry(name, h)
-			if err != nil {
+		whiteout, entry, err := classify(h, name)
+		if err != nil {
+			return err
+		}
+		if whiteout != nil {
+			plan.Whiteouts = append(plan.Whiteouts, *whiteout)
+			if _, err := io.Copy(io.Discard, reader); err != nil {
 				return err
 			}
-			plan.Whiteouts = append(plan.Whiteouts, whiteout)
 			continue
 		}
-		offset, err := archive.Seek(0, io.SeekCurrent)
-		if err != nil {
-			return err
-		}
-		entry, err := entryFromHeader(name, h, offset)
-		if err != nil {
-			return err
-		}
+		var file io.Reader
 		if entry.Kind == File {
-			// Drain real data so offsets correspond to the archive file.
-			if _, err := io.Copy(io.Discard, fsx.Reader{Context: ctx, Input: reader}); err != nil {
-				return err
-			}
+			file = fsx.Reader{Context: ctx, Input: reader}
 		}
-		plan.Entries = append(plan.Entries, entry)
+		if err := visit(name, h, entry, file); err != nil {
+			return err
+		}
+		// A whiteout header has no body, but a visit may leave file data
+		// unread; consume it so the next header starts at a boundary.
+		if _, err := io.Copy(io.Discard, reader); err != nil {
+			return err
+		}
+		plan.Entries = append(plan.Entries, *entry)
 	}
+}
+
+// headerName validates and normalizes an archive member name.
+func headerName(h *tar.Header) (string, error) {
+	name, err := Path(h.Name)
+	if err != nil {
+		return "", err
+	}
+	for _, parent := range strings.Split(path.Dir(name), "/") {
+		if strings.HasPrefix(parent, ".wh.") {
+			return "", fmt.Errorf("%w: archive entry under reserved whiteout path %q", oci.ErrInvalid, name)
+		}
+	}
+	return name, nil
+}
+
+// classify separates a whiteout header from a regular entry header.
+func classify(h *tar.Header, name string) (*Whiteout, *Entry, error) {
+	if strings.HasPrefix(path.Base(name), ".wh.") {
+		whiteout, err := whiteoutEntry(name, h)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &whiteout, nil, nil
+	}
+	entry, err := entryFromHeader(name, h, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, &entry, nil
 }
 
 func whiteoutEntry(file string, h *tar.Header) (Whiteout, error) {

@@ -85,6 +85,51 @@ func BenchmarkLayerDecodeReplay(b *testing.B) {
 	}
 }
 
+func BenchmarkStreamingLargeGzipLayer(b *testing.B) {
+	ctx := context.Background()
+	p := platform(b, "linux/amd64")
+	d := fixture.New()
+	source := &memorySource{fixture: d}
+	folder := b.TempDir()
+	n, err := node.Open(filepath.Join(folder, "store"), node.Limits{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	payload := strings.Repeat("0123456789abcdef", 1<<16)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	var extra int64
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		// A unique per-iteration diffID keeps every measured unpack a cold
+		// build; archive construction happens outside the timer.
+		raw, err := fixture.Archive([]fixture.Entry{{
+			Name: "big/payload", Data: payload, Xattrs: map[string]string{"user.iteration": fmt.Sprint(i)},
+		}})
+		if err != nil {
+			b.Fatal(err)
+		}
+		compressed, err := fixture.Gzip(raw, "big")
+		if err != nil {
+			b.Fatal(err)
+		}
+		layer := d.Put(oci.GzipType, compressed)
+		d.Top = d.Index(d.Manifest(p, []oci.Descriptor{layer}, []oci.Digest{oci.Sum(raw)}))
+		tag := fmt.Sprintf("big-%d", i)
+		if _, err := n.Import(ctx, source, "", tag, p); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		value, err := n.Unpack(ctx, tag)
+		if err != nil || value.Layers[0].ExpandedBytes != int64(len(raw)) || value.Layers[0].TempDiskBytes != 0 {
+			b.Fatalf("unpack %+v %v", value, err)
+		}
+		extra += int64(value.Layers[0].ExtraReads)
+	}
+	b.ReportMetric(float64(extra)/float64(b.N), "extra-reads/op")
+}
+
 func BenchmarkSharedParentBranches(b *testing.B) {
 	ctx := context.Background()
 	d := fixture.New()

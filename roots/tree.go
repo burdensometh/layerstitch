@@ -121,11 +121,86 @@ func (t *tree) apply(ctx context.Context, plan layers.Plan) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := t.applyEntry(ctx, plan, entry); err != nil {
+		var data io.Reader
+		if entry.Kind == layers.File {
+			data = io.NewSectionReader(plan.Archive, entry.Offset, entry.Size)
+		}
+		if err := t.applyEntry(ctx, entry, data); err != nil {
 			return fmt.Errorf("apply archive path %q: %w", entry.Path, err)
 		}
 	}
 	return nil
+}
+
+// applyStream applies a verified layer while replaying its entry bytes from
+// the stored descriptor. Whiteouts land first, then each entry consumes the
+// bounded reader supplied by layers.Plan.Replay; the expanded tar is never
+// written to disk.
+func (t *tree) applyStream(ctx context.Context, plan layers.Plan) error {
+	for _, whiteout := range plan.Whiteouts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := t.whiteout(whiteout); err != nil {
+			return err
+		}
+	}
+	return plan.Replay(ctx, func(entry layers.Entry, data io.Reader) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := t.applyEntry(ctx, entry, data); err != nil {
+			return fmt.Errorf("apply archive path %q: %w", entry.Path, err)
+		}
+		return nil
+	})
+}
+
+func (t *tree) applyEntry(ctx context.Context, item layers.Entry, data io.Reader) error {
+	if err := t.parents(path.Dir(item.Path), true); err != nil {
+		return err
+	}
+	dst := t.target(item.Path)
+	if item.Kind == layers.Directory {
+		if _, exists := t.directories[item.Path]; !exists {
+			if err := t.remove(item.Path); err != nil {
+				return err
+			}
+			if err := os.Mkdir(dst, 0700); err != nil {
+				return err
+			}
+		}
+		t.directories[item.Path] = item.Metadata
+		return nil
+	}
+	if err := t.remove(item.Path); err != nil {
+		return err
+	}
+	switch item.Kind {
+	case layers.File:
+		_, err := writeFile(ctx, dst, data, item.Size, "", item.Metadata)
+		return err
+	case layers.Symlink:
+		if err := os.Symlink(item.Link, dst); err != nil {
+			return err
+		}
+		return applyMetadata(dst, item.Kind, item.Metadata)
+	case layers.Hardlink:
+		if err := t.parents(path.Dir(item.Link), false); err != nil {
+			return err
+		}
+		target := t.target(item.Link)
+		info, err := os.Lstat(target)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("hard link target must be an available regular file")
+		}
+		return os.Link(target, dst)
+	default:
+		return fmt.Errorf("unsupported entry kind %q", item.Kind)
+	}
 }
 
 func (t *tree) whiteout(operation layers.Whiteout) error {
@@ -167,54 +242,6 @@ func (t *tree) remove(name string) error {
 		}
 	}
 	return nil
-}
-
-func (t *tree) applyEntry(ctx context.Context, plan layers.Plan, item layers.Entry) error {
-	if err := t.parents(path.Dir(item.Path), true); err != nil {
-		return err
-	}
-	dst := t.target(item.Path)
-	if item.Kind == layers.Directory {
-		if _, exists := t.directories[item.Path]; !exists {
-			if err := t.remove(item.Path); err != nil {
-				return err
-			}
-			if err := os.Mkdir(dst, 0700); err != nil {
-				return err
-			}
-		}
-		t.directories[item.Path] = item.Metadata
-		return nil
-	}
-	if err := t.remove(item.Path); err != nil {
-		return err
-	}
-	switch item.Kind {
-	case layers.File:
-		src := io.NewSectionReader(plan.Archive, item.Offset, item.Size)
-		_, err := writeFile(ctx, dst, src, item.Size, "", item.Metadata)
-		return err
-	case layers.Symlink:
-		if err := os.Symlink(item.Link, dst); err != nil {
-			return err
-		}
-		return applyMetadata(dst, item.Kind, item.Metadata)
-	case layers.Hardlink:
-		if err := t.parents(path.Dir(item.Link), false); err != nil {
-			return err
-		}
-		target := t.target(item.Link)
-		info, err := os.Lstat(target)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("hard link target must be an available regular file")
-		}
-		return os.Link(target, dst)
-	default:
-		return fmt.Errorf("unsupported entry kind %q", item.Kind)
-	}
 }
 
 func writeFile(ctx context.Context, path string, src io.Reader, expected int64, digest oci.Digest, metadata layers.Metadata) (int64, error) {

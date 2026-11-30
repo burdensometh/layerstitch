@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 
 	"layerstitch/catalog"
@@ -123,16 +122,10 @@ func (n *Node) verifyPreparedLayer(ctx context.Context, img oci.Image, item cata
 			continue
 		}
 		desc := img.Layers[i]
-		reader, err := n.Content.OpenBlob(desc)
-		if err != nil {
-			return err
-		}
-		plan, err := n.Decoder.Decode(ctx, desc, diff, reader, os.TempDir())
-		closeErr := reader.Close()
-		if plan.Archive != nil {
-			closeErr = errors.Join(closeErr, plan.Close())
-		}
-		return errors.Join(err, closeErr)
+		plan, err := n.Decoder.DecodeStream(ctx, desc, diff, func() (io.ReadCloser, error) {
+			return n.Content.OpenBlob(desc)
+		})
+		return errors.Join(err, plan.Close())
 	}
 	return fmt.Errorf("prepared chain no longer matches published image")
 }
