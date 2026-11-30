@@ -22,6 +22,7 @@ import       Load a selected image from a local OCI Layout
 pull         Load a selected image from a loopback Distribution v2 registry
 export       Export one or more selected tags as an OCI Layout
 unpack       Apply the verified image layers and publish root snapshots
+convert      Re-materialize an image under another policy beside the v1 root
 status       Show catalog, store, and lease state
 verify-image Verify the complete stored OCI descriptor closure
 verify-layout Verify all reachable OCI objects in an exported or source layout
@@ -57,7 +58,7 @@ type invocation struct {
 type command func(invocation, []string) error
 
 var commands = map[string]command{
-	"import": importLayout, "pull": pull, "export": exportLayout, "unpack": unpack,
+	"import": importLayout, "pull": pull, "export": exportLayout, "unpack": unpack, "convert": convert,
 	"status": status, "inspect": inspect, "verify-image": verifyImage, "verify-layout": verifyLayout,
 	"recover": recovery, "chain": chain,
 	"audit": audit, "diff": diff,

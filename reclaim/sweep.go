@@ -47,7 +47,11 @@ func (m Manager) apply(ctx context.Context, tx *catalog.Tx, item Deletion) (bool
 		delete(tx.State.Images, oci.Digest(item.ID))
 		return true, tx.Commit()
 	case "snapshot":
-		root, err := tx.Retire(oci.Digest(item.ID))
+		key, err := catalog.ParseRootKey(item.ID)
+		if err != nil {
+			return false, err
+		}
+		root, err := tx.Retire(key)
 		if err != nil {
 			return false, err
 		}

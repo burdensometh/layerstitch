@@ -22,8 +22,9 @@ type Service struct {
 }
 
 type Target struct {
-	Tag   string
-	Chain oci.Digest
+	Tag    string
+	Chain  oci.Digest
+	Policy string
 }
 
 type Receipt struct {
@@ -78,7 +79,8 @@ func (s Service) Open(ctx context.Context, target Target, ttl time.Duration) (Re
 			return err
 		}
 		lease := catalog.ViewLease{
-			Token: token, Chain: snapshot.Chain, SnapshotToken: snapshot.Token, SnapshotGeneration: snapshot.Generation,
+			Token: token, Chain: snapshot.Chain, Policy: catalog.NormalizePolicy(snapshot.Policy),
+			SnapshotToken: snapshot.Token, SnapshotGeneration: snapshot.Generation,
 			CreatedNS: now.UnixNano(), ExpiresNS: end,
 		}
 		result, err = s.receipt(snapshot, lease)
@@ -98,6 +100,9 @@ func Resolve(state catalog.State, target Target) (catalog.Snapshot, error) {
 	if (target.Tag == "") == (target.Chain == "") || target.Chain != "" && !target.Chain.Valid() {
 		return catalog.Snapshot{}, fmt.Errorf("select one tag or chain digest")
 	}
+	if target.Policy != "" && !catalog.ValidPolicy(target.Policy) {
+		return catalog.Snapshot{}, fmt.Errorf("invalid materialization policy %q", target.Policy)
+	}
 	chain := target.Chain
 	if target.Tag != "" {
 		var err error
@@ -106,8 +111,11 @@ func Resolve(state catalog.State, target Target) (catalog.Snapshot, error) {
 			return catalog.Snapshot{}, err
 		}
 	}
-	root, ok := state.Snapshots[chain]
+	root, ok := state.SelectRoot(target.Policy, chain)
 	if !ok {
+		if target.Policy != "" {
+			return catalog.Snapshot{}, fmt.Errorf("%w: no ready %s snapshot %s", oci.ErrNotFound, target.Policy, chain)
+		}
 		return catalog.Snapshot{}, fmt.Errorf("%w: no ready snapshot %s", oci.ErrNotFound, chain)
 	}
 	return root, nil
@@ -146,7 +154,7 @@ func (s Service) active(state catalog.State, token string) (catalog.ViewLease, c
 	if !ok || !lease.Active(s.now()) {
 		return catalog.ViewLease{}, catalog.Snapshot{}, fmt.Errorf("%w: active view %q", oci.ErrNotFound, token)
 	}
-	snapshot, ok := state.Snapshots[lease.Chain]
+	snapshot, ok := state.Root(lease.Policy, lease.Chain)
 	if !ok || !Matches(lease, snapshot) {
 		return catalog.ViewLease{}, catalog.Snapshot{}, fmt.Errorf("%w: view references different root generation", oci.ErrInvalid)
 	}
@@ -154,8 +162,8 @@ func (s Service) active(state catalog.State, token string) (catalog.ViewLease, c
 }
 
 func Matches(lease catalog.ViewLease, snapshot catalog.Snapshot) bool {
-	return lease.Chain == snapshot.Chain && lease.SnapshotToken == snapshot.Token &&
-		lease.SnapshotGeneration == snapshot.Generation
+	return lease.Chain == snapshot.Chain && catalog.NormalizePolicy(lease.Policy) == catalog.NormalizePolicy(snapshot.Policy) &&
+		lease.SnapshotToken == snapshot.Token && lease.SnapshotGeneration == snapshot.Generation
 }
 
 func (s Service) Close(ctx context.Context, token string) (bool, error) {

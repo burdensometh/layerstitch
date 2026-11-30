@@ -21,10 +21,20 @@ import (
 type tree struct {
 	root        string
 	directories map[string]layers.Metadata
+	epoch       bool
 }
 
 func newTree(root string) *tree {
 	return &tree{root: root, directories: map[string]layers.Metadata{".": defaultDirectory()}}
+}
+
+// normalize rewrites a tar header timestamp under the epoch policy. Under the v1
+// policy every timestamp is preserved verbatim.
+func (t *tree) normalize(metadata layers.Metadata) layers.Metadata {
+	if t.epoch {
+		metadata.MTime = 0
+	}
+	return metadata
 }
 
 func defaultDirectory() layers.Metadata {
@@ -45,6 +55,7 @@ func (t *tree) clone(ctx context.Context, source string, inventory Inventory) (i
 			return bytes, err
 		}
 		dst := t.target(item.Path)
+		metadata := t.normalize(item.Metadata)
 		switch item.Kind {
 		case layers.Directory:
 			if item.Path != "." {
@@ -52,12 +63,12 @@ func (t *tree) clone(ctx context.Context, source string, inventory Inventory) (i
 					return bytes, err
 				}
 			}
-			t.directories[item.Path] = item.Metadata
+			t.directories[item.Path] = metadata
 		case layers.Symlink:
 			if err := os.Symlink(item.Target, dst); err != nil {
 				return bytes, err
 			}
-			if err := applyMetadata(dst, item.Kind, item.Metadata); err != nil {
+			if err := applyMetadata(dst, item.Kind, metadata); err != nil {
 				return bytes, err
 			}
 		case layers.File:
@@ -71,7 +82,7 @@ func (t *tree) clone(ctx context.Context, source string, inventory Inventory) (i
 			if err != nil {
 				return bytes, err
 			}
-			count, err := writeFile(ctx, dst, f, item.Bytes, item.Digest, item.Metadata)
+			count, err := writeFile(ctx, dst, f, item.Bytes, item.Digest, metadata)
 			f.Close()
 			if err != nil {
 				return bytes, err
@@ -174,6 +185,7 @@ func (t *tree) applyEntry(ctx context.Context, plan layers.Plan, item layers.Ent
 		return err
 	}
 	dst := t.target(item.Path)
+	metadata := t.normalize(item.Metadata)
 	if item.Kind == layers.Directory {
 		if _, exists := t.directories[item.Path]; !exists {
 			if err := t.remove(item.Path); err != nil {
@@ -183,7 +195,7 @@ func (t *tree) applyEntry(ctx context.Context, plan layers.Plan, item layers.Ent
 				return err
 			}
 		}
-		t.directories[item.Path] = item.Metadata
+		t.directories[item.Path] = metadata
 		return nil
 	}
 	if err := t.remove(item.Path); err != nil {
@@ -192,13 +204,13 @@ func (t *tree) applyEntry(ctx context.Context, plan layers.Plan, item layers.Ent
 	switch item.Kind {
 	case layers.File:
 		src := io.NewSectionReader(plan.Archive, item.Offset, item.Size)
-		_, err := writeFile(ctx, dst, src, item.Size, "", item.Metadata)
+		_, err := writeFile(ctx, dst, src, item.Size, "", metadata)
 		return err
 	case layers.Symlink:
 		if err := os.Symlink(item.Link, dst); err != nil {
 			return err
 		}
-		return applyMetadata(dst, item.Kind, item.Metadata)
+		return applyMetadata(dst, item.Kind, metadata)
 	case layers.Hardlink:
 		if err := t.parents(path.Dir(item.Link), false); err != nil {
 			return err

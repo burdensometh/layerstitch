@@ -70,4 +70,11 @@ tar --no-same-owner --xattrs -xf "$root/testdata/v1-store.tar" -C "$work/histori
 "$binary" -store "$work/historical/store" unpack -tag demo >"$work/historical-v1.json"
 grep -F '"built":0,"reused":2' "$work/historical-v1.json"
 "$binary" verify-layout -layout "$work/historical/oci-export" >"$work/historical-layout.json"
+# Add the epoch variant beside the preserved v1 root; the OCI ChainID is unchanged.
+"$binary" -store "$work/historical/store" convert -tag demo -policy linux-copy-v2 >"$work/historical-v2.json"
+test "$(json_field chain "$work/historical-v2.json")" = "$(json_field chain "$work/historical-v1.json")"
+"$binary" -store "$work/historical/store" inspect -tag demo -policy linux-copy-v2 -deep >"$work/historical-v2-inspect.json"
+grep -o '"verified":true' "$work/historical-v2-inspect.json"
+"$binary" -store "$work/historical/store" diff -from-tag demo -from-policy linux-copy-v1 -to-tag demo -to-policy linux-copy-v2 \
+    | grep -o '"added":0,"removed":0'
 printf 'LayerStitch demonstration passed. Receipts and layouts: %s\n' "$work"

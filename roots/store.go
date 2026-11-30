@@ -122,6 +122,7 @@ func (s Store) Build(ctx context.Context, prepared catalog.PreparedUnpack, paren
 		return BuildReceipt{}, err
 	}
 	tree := newTree(root)
+	tree.epoch = catalog.EpochPolicy(prepared.Policy)
 	receipt := BuildReceipt{}
 	if parent != nil {
 		source, inventory, err := s.Read(*parent)

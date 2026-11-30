@@ -15,6 +15,7 @@ import (
 type RecoveryItem struct {
 	Token       string     `json:"token"`
 	Chain       oci.Digest `json:"chain"`
+	Policy      string     `json:"policy"`
 	Disposition string     `json:"disposition"`
 	Detail      string     `json:"detail,omitempty"`
 	Inventory   oci.Digest `json:"inventory,omitempty"`
@@ -67,9 +68,10 @@ func (n *Node) Recover(ctx context.Context, dry bool) (RecoveryReport, error) {
 }
 
 func (n *Node) recoverOne(ctx context.Context, tx *catalog.Tx, item catalog.PreparedUnpack) RecoveryItem {
-	result := RecoveryItem{Token: item.Token, Chain: item.Chain, Disposition: "obsolete"}
-	if _, exists := tx.State.Snapshots[item.Chain]; exists {
-		result.Detail = "chain has a published root"
+	policy := catalog.NormalizePolicy(item.Policy)
+	result := RecoveryItem{Token: item.Token, Chain: item.Chain, Policy: policy, Disposition: "obsolete"}
+	if _, exists := tx.State.Root(policy, item.Chain); exists {
+		result.Detail = "chain has a published root for this policy"
 		return result
 	}
 	if !currentImage(tx.State, item.Manifest) {
@@ -78,9 +80,9 @@ func (n *Node) recoverOne(ctx context.Context, tx *catalog.Tx, item catalog.Prep
 	}
 	result.Disposition = "incomplete"
 	if item.Parent != "" {
-		parent, exists := tx.State.Snapshots[item.Parent]
+		parent, exists := tx.State.Root(policy, item.Parent)
 		if !exists {
-			result.Detail = "parent is not ready"
+			result.Detail = "parent is not ready for this policy"
 			return result
 		}
 		if _, _, err := n.Roots.Read(parent); err != nil {
@@ -141,6 +143,7 @@ type RootLine struct {
 	Chain      oci.Digest `json:"chain"`
 	Parent     oci.Digest `json:"parent,omitempty"`
 	DiffID     oci.Digest `json:"diffID,omitempty"`
+	Policy     string     `json:"policy,omitempty"`
 	Descriptor oci.Digest `json:"descriptor,omitempty"`
 	Token      string     `json:"dirToken,omitempty"`
 	Ready      bool       `json:"ready"`
@@ -166,8 +169,8 @@ func (n *Node) Chain(ctx context.Context, tag string, deep bool) (ChainReport, e
 			desc := image.Layers[i]
 			chain := oci.Extend(parent, diff)
 			line := RootLine{Chain: chain, Parent: parent, DiffID: diff, Descriptor: desc.Digest}
-			if ready, found := tx.State.Snapshots[chain]; found {
-				line.Token, line.Ready = ready.Token, true
+			if ready, found := tx.State.SelectRoot("", chain); found {
+				line.Token, line.Ready, line.Policy = ready.Token, true, catalog.NormalizePolicy(ready.Policy)
 				if deep {
 					if _, _, err := n.Roots.Read(ready); err != nil {
 						return fmt.Errorf("layer %d ancestor: %w", i, err)
@@ -183,13 +186,17 @@ func (n *Node) Chain(ctx context.Context, tag string, deep bool) (ChainReport, e
 			parent = chain
 		}
 		if len(image.Diffs) == 0 {
-			ready, exists := tx.State.Snapshots[oci.EmptyChain]
+			ready, exists := tx.State.SelectRoot("", oci.EmptyChain)
 			if exists && deep {
 				if _, _, err := n.Roots.Read(ready); err != nil {
 					return err
 				}
 			}
-			report.Layers = append(report.Layers, RootLine{Chain: oci.EmptyChain, Ready: exists, Token: ready.Token})
+			line := RootLine{Chain: oci.EmptyChain, Ready: exists, Token: ready.Token}
+			if exists {
+				line.Policy = catalog.NormalizePolicy(ready.Policy)
+			}
+			report.Layers = append(report.Layers, line)
 		}
 		return nil
 	})

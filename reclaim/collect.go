@@ -49,14 +49,14 @@ type Report struct {
 
 type plan struct {
 	entries []Deletion
-	roots   map[oci.Digest]bool
+	roots   map[catalog.RootKey]bool
 	blobs   map[oci.Digest]bool
 	images  map[oci.Digest]bool
 	visits  int
 }
 
 func newPlan() *plan {
-	return &plan{entries: []Deletion{}, roots: map[oci.Digest]bool{}, blobs: map[oci.Digest]bool{}, images: map[oci.Digest]bool{}}
+	return &plan{entries: []Deletion{}, roots: map[catalog.RootKey]bool{}, blobs: map[oci.Digest]bool{}, images: map[oci.Digest]bool{}}
 }
 
 func (m Manager) now() time.Time {
@@ -96,7 +96,9 @@ func (p *plan) add(kind, id, why string, bytes int64) {
 	p.entries = append(p.entries, Deletion{Kind: kind, ID: id, Reason: why, Bytes: bytes})
 }
 
-func (p *plan) ancestry(state catalog.State, chain oci.Digest) error {
+// ancestry marks one exact policy's parent chain. Every variant of an ancestor
+// chain is independent, so a tag under one policy never retains the other.
+func (p *plan) ancestry(state catalog.State, policy string, chain oci.Digest) error {
 	count := 0
 	for chain != "" {
 		count++
@@ -104,11 +106,11 @@ func (p *plan) ancestry(state catalog.State, chain oci.Digest) error {
 		if count > oci.MaxLayers {
 			return fmt.Errorf("%w: ancestry exceeds layer maximum", oci.ErrInvalid)
 		}
-		root, ok := state.Snapshots[chain]
+		root, ok := state.Root(policy, chain)
 		if !ok {
-			return fmt.Errorf("%w: missing root ancestor %s", oci.ErrInvalid, chain)
+			return fmt.Errorf("%w: missing root ancestor %s/%s", oci.ErrInvalid, policy, chain)
 		}
-		p.roots[chain] = true
+		p.roots[catalog.Key(policy, chain)] = true
 		chain = root.Parent
 	}
 	return nil
@@ -121,20 +123,32 @@ func (p *plan) markImage(state catalog.State, image oci.Image) error {
 		p.blobs[desc.Digest] = true
 	}
 	if len(image.Diffs) == 0 {
-		if _, exists := state.Snapshots[oci.EmptyChain]; exists {
-			return p.ancestry(state, oci.EmptyChain)
+		// An empty image keeps every ready variant of its reserved chain.
+		for key := range state.Snapshots {
+			if key.Chain() != oci.EmptyChain {
+				continue
+			}
+			if err := p.ancestry(state, key.Policy(), oci.EmptyChain); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
-	var prefix, latest oci.Digest
+	var prefix oci.Digest
 	for _, diff := range image.Diffs {
 		prefix = oci.Extend(prefix, diff)
 		p.visits++
-		if _, exists := state.Snapshots[prefix]; exists {
-			latest = prefix
+		// Both policy variants of a ready prefix are retained while the tag lives.
+		for key := range state.Snapshots {
+			if key.Chain() != prefix {
+				continue
+			}
+			if err := p.ancestry(state, key.Policy(), prefix); err != nil {
+				return err
+			}
 		}
 	}
-	return p.ancestry(state, latest)
+	return nil
 }
 
 func (m Manager) mark(ctx context.Context, state catalog.State, now time.Time, grace time.Duration) (*plan, error) {
@@ -146,7 +160,8 @@ func (m Manager) mark(ctx context.Context, state catalog.State, now time.Time, g
 		}
 	}
 	for _, name := range sortedKeys(state.Pins) {
-		if err := p.ancestry(state, state.Pins[name]); err != nil {
+		pin := state.Pins[name]
+		if err := p.ancestry(state, catalog.NormalizePolicy(pin.Policy), pin.Chain); err != nil {
 			return nil, err
 		}
 	}
@@ -156,10 +171,10 @@ func (m Manager) mark(ctx context.Context, state catalog.State, now time.Time, g
 			p.add("view", token, "expired", 0)
 			continue
 		}
-		if root, ok := state.Snapshots[lease.Chain]; !ok || !views.Matches(lease, root) {
+		if root, ok := state.Root(lease.Policy, lease.Chain); !ok || !views.Matches(lease, root) {
 			return nil, fmt.Errorf("%w: active view %s has no matching root", oci.ErrInvalid, token)
 		}
-		if err := p.ancestry(state, lease.Chain); err != nil {
+		if err := p.ancestry(state, catalog.NormalizePolicy(lease.Policy), lease.Chain); err != nil {
 			return nil, err
 		}
 	}
@@ -190,26 +205,26 @@ func (m Manager) rootCandidates(ctx context.Context, state catalog.State, p *pla
 		tokenMap[object.Token] = object
 	}
 	// Ready grace roots also retain their ancestors while still visible.
-	for chain, root := range state.Snapshots {
+	for key, root := range state.Snapshots {
 		item, found := tokenMap[root.Token]
 		if found && grace > 0 && item.Modified.After(now.Add(-grace)) {
-			if err := p.ancestry(state, chain); err != nil {
+			if err := p.ancestry(state, key.Policy(), key.Chain()); err != nil {
 				return err
 			}
 		}
 	}
 	tokens := map[string]bool{}
-	for chain, root := range state.Snapshots {
+	for key, root := range state.Snapshots {
 		tokens[root.Token] = true
-		if p.roots[chain] {
+		if p.roots[key] {
 			if _, exists := tokenMap[root.Token]; !exists {
-				return fmt.Errorf("%w: live root %s has missing directory", oci.ErrInvalid, chain)
+				return fmt.Errorf("%w: live root %s has missing directory", oci.ErrInvalid, key)
 			}
 		}
 	}
 	ready := orderedRetirements(state, p.roots)
-	for _, chain := range ready {
-		p.add("snapshot", string(chain), "unreachable", 0)
+	for _, key := range ready {
+		p.add("snapshot", string(key), "unreachable", 0)
 	}
 	for _, token := range sortedKeys(state.Retired) {
 		tokens[token] = true
@@ -230,29 +245,44 @@ func (m Manager) rootCandidates(ctx context.Context, state catalog.State, p *pla
 	return nil
 }
 
-func orderedRetirements(state catalog.State, marked map[oci.Digest]bool) []oci.Digest {
-	depths := map[oci.Digest]int{}
-	var depth func(oci.Digest) int
-	depth = func(chain oci.Digest) int {
+func orderedRetirements(state catalog.State, marked map[catalog.RootKey]bool) []catalog.RootKey {
+	depths := map[catalog.RootKey]int{}
+	var depth func(key catalog.RootKey) int
+	depth = func(key catalog.RootKey) int {
+		chain := key.Chain()
 		if chain == "" {
 			return 0
 		}
-		if value, ok := depths[chain]; ok {
+		if value, ok := depths[key]; ok {
 			return value
 		}
-		value := 1 + depth(state.Snapshots[chain].Parent)
-		depths[chain] = value
+		parent, ok := state.Snapshots[key]
+		next := catalog.RootKey("")
+		if ok && parent.Parent != "" {
+			next = catalog.Key(key.Policy(), parent.Parent)
+		}
+		value := 1 + depth(next)
+		depths[key] = value
 		return value
 	}
-	result := []oci.Digest{}
-	for _, chain := range sortedKeys(state.Snapshots) {
-		if !marked[chain] {
-			result = append(result, chain)
-			depth(chain)
+	result := []catalog.RootKey{}
+	for _, key := range sortedRootKeys(state.Snapshots) {
+		if !marked[key] {
+			result = append(result, key)
+			depth(key)
 		}
 	}
 	sort.SliceStable(result, func(i, j int) bool { return depths[result[i]] > depths[result[j]] })
 	return result
+}
+
+func sortedRootKeys[V any](items map[catalog.RootKey]V) []catalog.RootKey {
+	keys := make([]catalog.RootKey, 0, len(items))
+	for key := range items {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	return keys
 }
 
 func (m Manager) blobCandidates(ctx context.Context, p *plan, now time.Time, grace time.Duration) error {

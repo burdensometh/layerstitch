@@ -63,6 +63,7 @@ func diff(a invocation, args []string) error {
 	add := func(f *flag.FlagSet, prefix string, r *reference) {
 		f.StringVar(&r.tag, prefix+"-tag", "", "select "+prefix+" by image tag")
 		f.StringVar(&r.chain, prefix+"-chain", "", "select "+prefix+" by chain digest")
+		f.StringVar(&r.policy, prefix+"-policy", "", "select "+prefix+" by materialization policy")
 	}
 	add(flags, "from", &before)
 	add(flags, "to", &after)

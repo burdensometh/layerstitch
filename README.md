@@ -35,11 +35,12 @@ Place `-store DIR` and `-config FILE` before a command. [example-config.json](ex
 | `export -tags T,U -out NEW` | Publish a new complete OCI Layout for selected local tags. |
 | `verify-layout -layout L` | Verify all objects reachable from an OCI layout index. |
 | `verify-image -tag T` | Verify stored manifest, config and layer descriptor bytes. |
-| `unpack -tag T` | Verify compressed bytes and diffIDs, apply changesets, and report reused roots. |
+| `unpack -tag T` | Verify compressed bytes and diffIDs, apply changesets, and report reused roots. Add `-policy P` to select the variant. |
+| `convert -tag T -policy P` | Materialize an image again under another policy beside its existing v1 root. |
 | `chain -tag T -deep` | Inspect ordered descriptor/diffID/ChainID bindings and stored roots. |
-| `inspect -tag T -deep` | Report a root inventory and check the physical tree. Use `-chain ID` for an explicit ancestor. |
-| `diff -from-chain A -to-tag T` | Compare contents, link groups and metadata in two recorded inventories. |
-| `view-open -tag T -ttl 30m` | Acquire a lease on a fixed root. The receipt includes the absolute directory path. |
+| `inspect -tag T -deep` | Report a root inventory and check the physical tree. Use `-chain ID` for an explicit ancestor or `-policy P` for a variant. |
+| `diff -from-chain A -to-tag T` | Compare contents, link groups and metadata in two recorded inventories. Add `-from-policy`/`-to-policy` to compare variants. |
+| `view-open -tag T -ttl 30m` | Acquire a lease on a fixed root. The receipt includes the absolute directory path. Add `-policy P` to lease a specific variant. |
 | `view-get -token V` and `view-close -token V` | Inspect the leased root or release its hold. |
 | `pin -name N -tag T` and `unpin -name N` | Keep or release an exact snapshot and its ancestors. |
 | `untag -tag T` | Remove a local image binding. |
@@ -51,6 +52,6 @@ A `view-open` receipt gives a mount source directory. On a host with mount permi
 
 ## Image scope and storage
 
-Platform resolution follows index order and verifies the selected config. OCI schema 2 index/manifest and Linux image config are supported, with bounded nesting. Plain tar and gzip layers are materialized. Unknown index descriptors are skipped during image selection. Unknown layer encodings in a selected manifest can be stored and exported as opaque bytes, with an explicit unpack error. See [OCI rules](FORMAT.md) for limits, tar subset, object storage and recovery.
+Platform resolution follows index order and verifies the selected config. OCI schema 2 index/manifest and Linux image config are supported, with bounded nesting. Plain tar and gzip layers are materialized. Unknown index descriptors are skipped during image selection. Unknown layer encodings in a selected manifest can be stored and exported as opaque bytes, with an explicit unpack error. Roots for the historical `linux-copy-v1` policy and the Unix-epoch `linux-copy-v2` policy can coexist for the same image: both share one logical OCI ChainID and differ only in normalized timestamps, and `convert` builds the second without touching the first. See [OCI rules](FORMAT.md) for limits, tar subset, object storage and recovery.
 
 [The design-to-code map](FORMAT.md#ownership) identifies the seven product modules. [testdata/README.md](testdata/README.md) explains how the checked-in OCI and native persistent v1 samples were generated and how to reopen them.

@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 
+	"layerstitch/catalog"
 	"layerstitch/oci"
 )
 
@@ -111,11 +112,36 @@ func tagFlag(a invocation, args []string) (string, error) {
 }
 
 func unpack(a invocation, args []string) error {
-	tag, err := tagFlag(a, args)
-	if err != nil {
+	f := a.flags()
+	tag := f.String("tag", "", "local image tag")
+	policy := f.String("policy", "", "materialization policy (default: established root's policy)")
+	if err := parse(f, args); err != nil {
 		return err
 	}
-	result, err := a.node.Unpack(a.ctx, tag)
+	if !oci.SafeName(*tag) {
+		return invalid("-tag must be a valid local name")
+	}
+	if *policy != "" && !catalog.ValidPolicy(*policy) {
+		return invalid("-policy must be linux-copy-v1 or linux-copy-v2")
+	}
+	result, err := a.node.UnpackPolicy(a.ctx, *tag, *policy)
+	return a.emit(result, err)
+}
+
+func convert(a invocation, args []string) error {
+	f := a.flags()
+	tag := f.String("tag", "", "local image tag")
+	policy := f.String("policy", "", "target materialization policy")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if !oci.SafeName(*tag) {
+		return invalid("-tag must be a valid local name")
+	}
+	if !catalog.ValidPolicy(*policy) {
+		return invalid("-policy must be linux-copy-v1 or linux-copy-v2")
+	}
+	result, err := a.node.Convert(a.ctx, *tag, *policy)
 	return a.emit(result, err)
 }
 

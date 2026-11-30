@@ -20,6 +20,8 @@ type Entry struct {
 	Data   string
 	Link   string
 	Mode   int64
+	UID    int
+	GID    int
 	Xattrs map[string]string
 }
 
@@ -51,6 +53,7 @@ func Archive(entries []Entry) ([]byte, error) {
 		}
 		header := &tar.Header{
 			Typeflag: kind, Name: spec.Name, Linkname: spec.Link, Mode: mode, ModTime: Time, Format: tar.FormatPAX, Xattrs: spec.Xattrs,
+			Uid: spec.UID, Gid: spec.GID,
 		}
 		if kind == tar.TypeReg {
 			header.Size = int64(len(spec.Data))
@@ -124,28 +127,40 @@ func tag(ref oci.Descriptor, name string) oci.Descriptor {
 	return ref
 }
 
+// Standard builds the checked-in fixture. Its tar headers use UID/GID 0, which
+// matches the historical v1 sample; applying them requires privileged unpack.
 func Standard() (*Data, error) {
+	return build(0, 0)
+}
+
+// Local builds the same descriptor graph with an image owned by the current
+// process. Unprivileged tests and demos can materialize it.
+func Local() (*Data, error) {
+	return build(os.Geteuid(), os.Getegid())
+}
+
+func build(uid, gid int) (*Data, error) {
 	d := New()
 	amd := oci.Platform{OS: "linux", Architecture: "amd64"}
 	arm := oci.Platform{OS: "linux", Architecture: "arm64", Variant: "v8"}
-	amdBase, err := base("amd64")
+	amdBase, err := base("amd64", uid, gid)
 	if err != nil {
 		return nil, err
 	}
-	armBase, err := base("arm64")
+	armBase, err := base("arm64", uid, gid)
 	if err != nil {
 		return nil, err
 	}
 	later, err := Archive([]Entry{
-		{Name: "app/value", Data: "new\n", Mode: 0755},
+		{Name: "app/value", Data: "new\n", Mode: 0755, UID: uid, GID: gid},
 		{Name: "app/.wh.value"},
 		{Name: "app/.wh.remove"},
-		{Name: "app/opaque/new", Data: "keep\n"},
+		{Name: "app/opaque/new", Data: "keep\n", UID: uid, GID: gid},
 		{Name: "app/opaque/.wh..wh..opq"},
-		{Name: "app/opaque", Kind: tar.TypeDir, Mode: 0751, Xattrs: map[string]string{"user.fixture": "layerstitch"}},
-		{Name: "app/link", Kind: tar.TypeSymlink, Link: "value", Mode: 0777},
-		{Name: "app/hard", Kind: tar.TypeLink, Link: "app/value"},
-		{Name: "app/switch", Data: "ordinary\n"},
+		{Name: "app/opaque", Kind: tar.TypeDir, Mode: 0751, UID: uid, GID: gid, Xattrs: map[string]string{"user.fixture": "layerstitch"}},
+		{Name: "app/link", Kind: tar.TypeSymlink, Link: "value", Mode: 0777, UID: uid, GID: gid},
+		{Name: "app/hard", Kind: tar.TypeLink, Link: "app/value", UID: uid, GID: gid},
+		{Name: "app/switch", Data: "ordinary\n", UID: uid, GID: gid},
 	})
 	if err != nil {
 		return nil, err
@@ -174,14 +189,14 @@ func Standard() (*Data, error) {
 	return d, nil
 }
 
-func base(name string) ([]byte, error) {
+func base(name string, uid, gid int) ([]byte, error) {
 	return Archive([]Entry{
-		{Name: "app", Kind: tar.TypeDir, Mode: 0755},
-		{Name: "app/arch", Data: name + "\n"},
-		{Name: "app/value", Data: "old\n"},
-		{Name: "app/remove/file", Data: "delete\n"},
-		{Name: "app/opaque/old", Data: "hide\n"},
-		{Name: "app/switch/prior", Data: "obsolete\n"},
+		{Name: "app", Kind: tar.TypeDir, Mode: 0755, UID: uid, GID: gid},
+		{Name: "app/arch", Data: name + "\n", UID: uid, GID: gid},
+		{Name: "app/value", Data: "old\n", UID: uid, GID: gid},
+		{Name: "app/remove/file", Data: "delete\n", UID: uid, GID: gid},
+		{Name: "app/opaque/old", Data: "hide\n", UID: uid, GID: gid},
+		{Name: "app/switch/prior", Data: "obsolete\n", UID: uid, GID: gid},
 	})
 }
 

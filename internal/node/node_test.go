@@ -25,7 +25,7 @@ import (
 
 func nodeWithFixture(t testing.TB) (*node.Node, *fixture.Data, string) {
 	t.Helper()
-	data, err := fixture.Standard()
+	data, err := fixture.Local()
 	if err != nil {
 		t.Fatal(err)
 	}

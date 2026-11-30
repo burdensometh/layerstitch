@@ -11,13 +11,15 @@ import (
 )
 
 type reference struct {
-	tag   string
-	chain string
+	tag    string
+	chain  string
+	policy string
 }
 
 func (r *reference) flags(f *flag.FlagSet) {
 	f.StringVar(&r.tag, "tag", "", "select current local image tag")
 	f.StringVar(&r.chain, "chain", "", "select exact ChainID")
+	f.StringVar(&r.policy, "policy", "", "select materialization policy (default: newest root)")
 }
 
 func (r reference) target() (views.Target, error) {
@@ -27,7 +29,10 @@ func (r reference) target() (views.Target, error) {
 	if r.tag != "" && !oci.SafeName(r.tag) || r.chain != "" && !oci.Digest(r.chain).Valid() {
 		return views.Target{}, invalid("invalid tag or chain")
 	}
-	return views.Target{Tag: r.tag, Chain: oci.Digest(r.chain)}, nil
+	if r.policy != "" && !catalog.ValidPolicy(r.policy) {
+		return views.Target{}, invalid("invalid materialization policy")
+	}
+	return views.Target{Tag: r.tag, Chain: oci.Digest(r.chain), Policy: r.policy}, nil
 }
 
 func inspect(a invocation, args []string) error {

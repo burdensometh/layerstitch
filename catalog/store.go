@@ -165,16 +165,22 @@ func (tx *Tx) Forget(tag string) (bool, error) {
 	return true, tx.Commit()
 }
 
-func (tx *Tx) Prepare(chain, parent, diff, manifest oci.Digest) (PreparedUnpack, error) {
-	if tx.State.hasRoot(chain) || parent != "" && !tx.State.hasRoot(parent) {
-		return PreparedUnpack{}, fmt.Errorf("cannot prepare chain %s with parent %s", chain, parent)
+func (tx *Tx) Prepare(policy string, chain, parent, diff, manifest oci.Digest) (PreparedUnpack, error) {
+	policy = NormalizePolicy(policy)
+	if !ValidPolicy(policy) {
+		return PreparedUnpack{}, fmt.Errorf("invalid materialization policy %q", policy)
+	}
+	if tx.State.hasRoot(Key(policy, chain)) ||
+		parent != "" && !tx.State.hasRoot(Key(policy, parent)) {
+		return PreparedUnpack{}, fmt.Errorf("cannot prepare %s chain %s with parent %s", policy, chain, parent)
 	}
 	token, err := Token("root")
 	if err != nil {
 		return PreparedUnpack{}, err
 	}
 	item := PreparedUnpack{
-		Chain: chain, Parent: parent, DiffID: diff, Token: token, Manifest: manifest, Generation: tx.State.Generation + 1,
+		Chain: chain, Parent: parent, DiffID: diff, Policy: policy, Token: token, Manifest: manifest,
+		Generation: tx.State.Generation + 1,
 	}
 	tx.State.Prepared[token] = item
 	return item, tx.Commit()
@@ -182,40 +188,41 @@ func (tx *Tx) Prepare(chain, parent, diff, manifest oci.Digest) (PreparedUnpack,
 
 func (tx *Tx) Ready(prepared PreparedUnpack, inventory oci.Digest) (Snapshot, error) {
 	record, found := tx.State.Prepared[prepared.Token]
-	if !found || record != prepared || tx.State.hasRoot(prepared.Chain) {
+	if !found || record != prepared || tx.State.hasRoot(Key(prepared.Policy, prepared.Chain)) {
 		return Snapshot{}, fmt.Errorf("prepared root no longer matches current catalog")
 	}
 	ready := Snapshot{
 		Chain: prepared.Chain, Parent: prepared.Parent, DiffID: prepared.DiffID, Token: prepared.Token,
-		Inventory: inventory, Generation: tx.State.Generation + 1, Policy: Policy, State: "ready",
+		Inventory: inventory, Generation: tx.State.Generation + 1, Policy: NormalizePolicy(prepared.Policy), State: "ready",
 	}
 	delete(tx.State.Prepared, prepared.Token)
-	tx.State.Snapshots[ready.Chain] = ready
+	tx.State.Snapshots[Key(ready.Policy, ready.Chain)] = ready
 	return ready, tx.Commit()
 }
 
-func (tx *Tx) Retire(chain oci.Digest) (Snapshot, error) {
-	ready, ok := tx.State.Snapshots[chain]
+func (tx *Tx) Retire(key RootKey) (Snapshot, error) {
+	ready, ok := tx.State.Snapshots[key]
 	if !ok {
-		return Snapshot{}, fmt.Errorf("cannot retire absent root %s", chain)
+		return Snapshot{}, fmt.Errorf("cannot retire absent root %s", key)
 	}
-	delete(tx.State.Snapshots, chain)
+	delete(tx.State.Snapshots, key)
 	ready.State = "retired"
 	tx.State.Retired[ready.Token] = ready
 	return ready, tx.Commit()
 }
 
-func (tx *Tx) Pin(name string, chain oci.Digest) error {
-	if !oci.SafeName(name) || !tx.State.hasRoot(chain) {
+func (tx *Tx) Pin(name string, root Snapshot) error {
+	if !oci.SafeName(name) || !tx.State.hasRoot(Key(root.Policy, root.Chain)) {
 		return fmt.Errorf("invalid pin name or root")
 	}
+	pin := Pin{Chain: root.Chain, Policy: NormalizePolicy(root.Policy)}
 	if previous, ok := tx.State.Pins[name]; ok {
-		if previous == chain {
+		if previous == pin {
 			return nil
 		}
 		return fmt.Errorf("pin %q already exists", name)
 	}
-	tx.State.Pins[name] = chain
+	tx.State.Pins[name] = pin
 	return tx.Commit()
 }
 

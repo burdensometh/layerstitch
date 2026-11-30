@@ -152,7 +152,7 @@ func (n *Node) Pin(ctx context.Context, name string, target views.Target) error 
 		if err != nil {
 			return err
 		}
-		return tx.Pin(name, root.Chain)
+		return tx.Pin(name, root)
 	})
 }
 

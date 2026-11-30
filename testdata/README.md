@@ -12,4 +12,14 @@ bin/layerstitch -store /tmp/empty-dir/store unpack -tag demo
 bin/layerstitch verify-layout -layout /tmp/empty-dir/oci-export
 ```
 
-The unpack receipt of the historical store should contain `built: 0` and `reused: 2`.
+The unpack receipt of the historical store should contain `built: 0` and `reused: 2`. Its roots keep the original `linux-copy-v1` policy, directory tokens, timestamps and the recorded `fixture-pin` lease.
+
+A store that already holds a v1 root can add the epoch variant beside it without touching the original:
+
+```sh
+bin/layerstitch -store /tmp/empty-dir/store convert -tag demo -policy linux-copy-v2
+bin/layerstitch -store /tmp/empty-dir/store inspect -tag demo -policy linux-copy-v2 -deep
+bin/layerstitch -store /tmp/empty-dir/store diff -from-tag demo -from-policy linux-copy-v1 -to-tag demo -to-policy linux-copy-v2
+```
+
+The conversion reuses the same OCI ChainID. Under the epoch policy every mtime is 0, so the only delta entries report the `mtime` field. Materializing the historical fixture requires permission to `chown` to the tar owner (UID 0).

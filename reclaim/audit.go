@@ -44,7 +44,7 @@ type Audit struct {
 type ownership struct {
 	blobs      map[oci.Digest]oci.Descriptor
 	blobOwners map[oci.Digest]int
-	rootOwners map[oci.Digest]int
+	rootOwners map[catalog.RootKey]int
 }
 
 func (a *Audit) issue(kind, id string, err error) {
@@ -83,7 +83,7 @@ func (m Manager) Audit(ctx context.Context, deep bool) (Audit, error) {
 
 func owners(state catalog.State, now time.Time, report *Audit) ownership {
 	result := ownership{
-		blobs: map[oci.Digest]oci.Descriptor{}, blobOwners: map[oci.Digest]int{}, rootOwners: map[oci.Digest]int{},
+		blobs: map[oci.Digest]oci.Descriptor{}, blobOwners: map[oci.Digest]int{}, rootOwners: map[catalog.RootKey]int{},
 	}
 	for _, tag := range state.Tags() {
 		_, image, _ := state.Image(tag)
@@ -99,18 +99,26 @@ func owners(state catalog.State, now time.Time, report *Audit) ownership {
 			seen[desc.Digest] = true
 		}
 		chain := oci.Digest("")
-		if len(image.Diffs) == 0 && state.Snapshots[oci.EmptyChain].Chain != "" {
-			result.rootOwners[oci.EmptyChain]++
+		if len(image.Diffs) == 0 {
+			for key := range state.Snapshots {
+				if key.Chain() == oci.EmptyChain {
+					result.rootOwners[key]++
+				}
+			}
+			continue
 		}
 		for _, diff := range image.Diffs {
 			chain = oci.Extend(chain, diff)
-			if state.Snapshots[chain].Chain != "" {
-				result.rootOwners[chain]++
+			for key := range state.Snapshots {
+				if key.Chain() == chain {
+					result.rootOwners[key]++
+				}
 			}
 		}
 	}
 	for _, name := range sortedKeys(state.Pins) {
-		result.addAncestry(state, state.Pins[name])
+		pin := state.Pins[name]
+		result.addAncestry(state, catalog.NormalizePolicy(pin.Policy), pin.Chain)
 	}
 	for _, token := range sortedKeys(state.Views) {
 		lease := state.Views[token]
@@ -119,20 +127,25 @@ func owners(state catalog.State, now time.Time, report *Audit) ownership {
 			continue
 		}
 		report.ActiveViews++
-		snapshot, ok := state.Snapshots[lease.Chain]
+		snapshot, ok := state.Root(lease.Policy, lease.Chain)
 		if !ok || !views.Matches(lease, snapshot) {
 			report.issue("view", token, fmt.Errorf("active token is not bound to an existing snapshot generation"))
 			continue
 		}
-		result.addAncestry(state, lease.Chain)
+		result.addAncestry(state, catalog.NormalizePolicy(lease.Policy), lease.Chain)
 	}
 	return result
 }
 
-func (o ownership) addAncestry(state catalog.State, chain oci.Digest) {
+func (o ownership) addAncestry(state catalog.State, policy string, chain oci.Digest) {
 	for count := 0; chain != "" && count < oci.MaxLayers; count++ {
-		o.rootOwners[chain]++
-		chain = state.Snapshots[chain].Parent
+		key := catalog.Key(policy, chain)
+		o.rootOwners[key]++
+		root, ok := state.Snapshots[key]
+		if !ok {
+			return
+		}
+		chain = root.Parent
 	}
 }
 
@@ -190,7 +203,7 @@ func (m Manager) auditRoots(ctx context.Context, state catalog.State, o ownershi
 	for _, root := range physical {
 		snapshot, registered := byToken[root.Token]
 		found[root.Token] = true
-		a.Roots.current(o.rootOwners[snapshot.Chain])
+		a.Roots.current(o.rootOwners[catalog.Key(snapshot.Policy, snapshot.Chain)])
 		if registered {
 			path, _, err := m.Roots.Read(snapshot)
 			if err == nil && a.Deep {

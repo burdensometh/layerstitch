@@ -20,19 +20,20 @@ type TagSummary struct {
 	Chain    oci.Digest         `json:"chain"`
 	Layers   int                `json:"layers"`
 	Ready    bool               `json:"ready"`
+	Policies []string           `json:"policies"`
 }
 
 type Status struct {
-	Version     int                   `json:"version"`
-	Generation  uint64                `json:"generation"`
-	Tags        []TagSummary          `json:"tags"`
-	Snapshots   int                   `json:"snapshots"`
-	Prepared    int                   `json:"prepared"`
-	Retired     int                   `json:"retired"`
-	StoredBlobs int                   `json:"storedBlobs"`
-	StoredBytes int64                 `json:"storedBytes"`
-	Views       []catalog.ViewLease   `json:"views"`
-	Pins        map[string]oci.Digest `json:"pins"`
+	Version     int                    `json:"version"`
+	Generation  uint64                 `json:"generation"`
+	Tags        []TagSummary           `json:"tags"`
+	Snapshots   int                    `json:"snapshots"`
+	Prepared    int                    `json:"prepared"`
+	Retired     int                    `json:"retired"`
+	StoredBlobs int                    `json:"storedBlobs"`
+	StoredBytes int64                  `json:"storedBytes"`
+	Views       []catalog.ViewLease    `json:"views"`
+	Pins        map[string]catalog.Pin `json:"pins"`
 }
 
 func (n *Node) Status(ctx context.Context) (Status, error) {
@@ -48,8 +49,14 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 			if err != nil {
 				return err
 			}
-			_, ready := state.Snapshots[chain]
-			s.Tags = append(s.Tags, TagSummary{Binding: binding, Platform: image.Platform, Chain: chain, Layers: len(image.Layers), Ready: ready})
+			policies := []string{}
+			for _, root := range state.RootsFor(chain) {
+				policies = append(policies, catalog.NormalizePolicy(root.Policy))
+			}
+			s.Tags = append(s.Tags, TagSummary{
+				Binding: binding, Platform: image.Platform, Chain: chain, Layers: len(image.Layers),
+				Ready: len(policies) > 0, Policies: policies,
+			})
 		}
 		for _, lease := range state.Views {
 			s.Views = append(s.Views, lease)

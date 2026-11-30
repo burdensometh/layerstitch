@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ func (s *memorySource) Open(_ context.Context, d oci.Descriptor) (io.ReadCloser,
 }
 
 func BenchmarkIndexPlatformSelect(b *testing.B) {
-	d, err := fixture.Standard()
+	d, err := fixture.Local()
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -87,8 +88,9 @@ func BenchmarkLayerDecodeReplay(b *testing.B) {
 
 func BenchmarkSharedParentBranches(b *testing.B) {
 	ctx := context.Background()
+	uid, gid := os.Geteuid(), os.Getegid()
 	d := fixture.New()
-	base, err := fixture.Archive([]fixture.Entry{{Name: "large", Data: strings.Repeat("x", 256<<10)}})
+	base, err := fixture.Archive([]fixture.Entry{{Name: "large", Data: strings.Repeat("x", 256<<10), UID: uid, GID: gid}})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -104,7 +106,7 @@ func BenchmarkSharedParentBranches(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		b.StopTimer()
-		sub, err := fixture.Archive([]fixture.Entry{{Name: "small", Data: fmt.Sprint(i)}})
+		sub, err := fixture.Archive([]fixture.Entry{{Name: "small", Data: fmt.Sprint(i), UID: uid, GID: gid}})
 		if err != nil {
 			b.Fatal(err)
 		}
