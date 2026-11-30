@@ -34,16 +34,11 @@ type Delta struct {
 	Entries  []Difference `json:"entries"`
 }
 
-func Compare(ctx context.Context, left, right Inventory) (Delta, error) {
-	a, err := left.Digest()
-	if err != nil {
-		return Delta{}, err
-	}
-	b, err := right.Digest()
-	if err != nil {
-		return Delta{}, err
-	}
-	result := Delta{Before: a, After: b, Entries: []Difference{}}
+// Compare merges two recorded inventories into an entry-level delta. The
+// before/after identities are the catalog commitments of the compared roots,
+// so the delta stays bound to the exact encodings the node published.
+func Compare(ctx context.Context, left, right Inventory, leftID, rightID oci.Digest) (Delta, error) {
+	result := Delta{Before: leftID, After: rightID, Entries: []Difference{}}
 	for i, j := 0, 0; i < len(left.Entries) || j < len(right.Entries); {
 		if err := ctx.Err(); err != nil {
 			return result, err

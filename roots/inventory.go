@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"syscall"
 
 	"layerstitch/internal/fsx"
@@ -55,46 +56,85 @@ func InventoryDigest(bytes []byte) oci.Digest {
 }
 
 func (i Inventory) Validate() error {
-	if i.Version != InventoryVersion || len(i.Entries) == 0 || len(i.Entries) > layers.MaxEntries || i.Entries[0].Path != "." ||
-		i.Entries[0].Kind != layers.Directory {
+	if i.Version != InventoryVersion && i.Version != InventoryVersion2 || len(i.Entries) == 0 ||
+		len(i.Entries) > layers.MaxEntries || i.Entries[0].Path != "." || i.Entries[0].Kind != layers.Directory {
 		return fmt.Errorf("invalid root inventory")
 	}
+	return validateEntries(i.Entries)
+}
+
+// entryShape checks the per-kind field rules that do not reference other
+// entries, so it also applies to a single page of the sequence.
+func entryShape(item Item, path string) error {
+	switch item.Kind {
+	case layers.File:
+		if !item.Digest.Valid() || item.Bytes < 0 || item.Target != "" {
+			return fmt.Errorf("invalid file entry %q", path)
+		}
+	case layers.Symlink:
+		if item.Target == "" || item.Bytes != 0 || item.Digest != "" || item.LinkGroup != "" {
+			return fmt.Errorf("invalid symbolic link entry %q", path)
+		}
+	case layers.Directory:
+		if item.Target != "" || item.Bytes != 0 || item.Digest != "" || item.LinkGroup != "" {
+			return fmt.Errorf("invalid directory entry %q", path)
+		}
+	default:
+		return fmt.Errorf("unsupported inventory entry type %q", item.Kind)
+	}
+	return nil
+}
+
+// validatePageEntries checks one page in isolation. Parent directories and
+// hard-link witnesses may live on other pages, so those invariants are only
+// checked on the reassembled sequence by validateEntries.
+func validatePageEntries(items []Item) error {
+	last := ""
+	for _, item := range items {
+		path, err := layers.Path(item.Path)
+		if err != nil || path != item.Path || last != "" && last != "." && last >= item.Path ||
+			item.Metadata.Mode > 07777 || item.Metadata.UID < 0 || item.Metadata.GID < 0 {
+			return fmt.Errorf("invalid inventory entry %q", item.Path)
+		}
+		if err := entryShape(item, path); err != nil {
+			return err
+		}
+		last = path
+	}
+	return nil
+}
+
+func validateEntries(entries []Item) error {
 	known := map[string]Item{}
 	last := ""
-	for _, item := range i.Entries {
+	for _, item := range entries {
 		path, err := layers.Path(item.Path)
-		if err != nil || path != item.Path || last != "" && last != "." && last >= item.Path || item.Metadata.Mode > 07777 || item.Metadata.UID < 0 || item.Metadata.GID < 0 {
+		if err != nil || path != item.Path || last != "" && last != "." && last >= item.Path ||
+			item.Metadata.Mode > 07777 || item.Metadata.UID < 0 || item.Metadata.GID < 0 {
 			return fmt.Errorf("invalid inventory entry %q", item.Path)
 		}
 		if path != "." && known[filepath.Dir(path)].Kind != layers.Directory {
 			return fmt.Errorf("invalid parent for %q", path)
 		}
-		switch item.Kind {
-		case layers.File:
-			if !item.Digest.Valid() || item.Bytes < 0 || item.Target != "" {
-				return fmt.Errorf("invalid file entry %q", path)
+		if err := entryShape(item, path); err != nil {
+			return err
+		}
+		if item.Kind == layers.File && item.LinkGroup != "" && item.LinkGroup != path {
+			target := known[item.LinkGroup]
+			if target.Kind != layers.File || target.Digest != item.Digest || target.Bytes != item.Bytes || target.LinkGroup != item.LinkGroup {
+				return fmt.Errorf("invalid hard link group at %q", path)
 			}
-			if item.LinkGroup != "" && item.LinkGroup != path {
-				target := known[item.LinkGroup]
-				if target.Kind != layers.File || target.Digest != item.Digest || target.Bytes != item.Bytes || target.LinkGroup != item.LinkGroup {
-					return fmt.Errorf("invalid hard link group at %q", path)
-				}
-			}
-		case layers.Symlink:
-			if item.Target == "" || item.Bytes != 0 || item.Digest != "" || item.LinkGroup != "" {
-				return fmt.Errorf("invalid symbolic link entry %q", path)
-			}
-		case layers.Directory:
-			if item.Target != "" || item.Bytes != 0 || item.Digest != "" || item.LinkGroup != "" {
-				return fmt.Errorf("invalid directory entry %q", path)
-			}
-		default:
-			return fmt.Errorf("unsupported inventory entry type %q", item.Kind)
 		}
 		known[path] = item
 		last = path
 	}
 	return nil
+}
+
+// SameEntries reports whether two inventories record the identical entry
+// sequence, independent of the on-disk encoding version.
+func SameEntries(a, b Inventory) bool {
+	return reflect.DeepEqual(a.Entries, b.Entries)
 }
 
 func Scan(ctx context.Context, root string) (Inventory, error) {
@@ -181,6 +221,9 @@ func hashFile(ctx context.Context, name string) (oci.Digest, error) {
 }
 
 func encodeInventory(value Inventory) ([]byte, error) {
+	if value.Version != InventoryVersion {
+		return nil, fmt.Errorf("invalid v1 inventory version")
+	}
 	if err := value.Validate(); err != nil {
 		return nil, err
 	}

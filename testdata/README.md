@@ -12,4 +12,4 @@ bin/layerstitch -store /tmp/empty-dir/store unpack -tag demo
 bin/layerstitch verify-layout -layout /tmp/empty-dir/oci-export
 ```
 
-The unpack receipt of the historical store should contain `built: 0` and `reused: 2`.
+The unpack receipt of the historical store should contain `built: 0` and `reused: 2`. The v1 inventories verify by their original bytes and digest; `migrate` republishes them in place as paged v2 inventories while keeping root tokens, snapshot generations and view leases intact.

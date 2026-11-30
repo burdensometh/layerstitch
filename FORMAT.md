@@ -20,6 +20,14 @@ A whiteout targets only inherited entries. A regular whiteout removes an inherit
 
 The node has a single writer flock, `catalog.lock`. All cooperating processes take that lock. Imports verify incoming bytes before atomic storage, then publish the bound tag and complete closure in one catalog generation. Layer unpack commits a prepared token, constructs and syncs a private directory, atomically renames it under `roots/`, then commits ready. Each physical root has an independently allocated directory token. A pending catalog record and root orphan can survive a failed process. Recovery can validate and adopt a complete candidate still associated with the current image, or leave it for `prune`. A later retry uses a new token. `inventory.v1.json` is canonical JSON and addresses `SHA256("layerstitch/root-inventory/v1" + NUL + JSON)`.
 
+## Paged root inventory (v2)
+
+New roots publish their inventory as a paged v2 set inside the same root directory. `inventory.v2.json` is the canonical JSON header and `inventory.v2.pages/NNNNNN.json` holds canonical JSON pages of at most 1024 entries each, in the same sorted order as the v1 monolith. A page addresses `SHA256("layerstitch/root-inventory-page/v2" + NUL + JSON)`. The header lists every page digest, entry count and byte length, and itself addresses `SHA256("layerstitch/root-inventory/v2" + NUL + JSON)`. The catalog `inventoryDigest` commits to the v2 header for new roots and to the v1 monolith for historical roots; the distinct digest domains make the committed encoding unambiguous, and page files only become authoritative through a committed header.
+
+Pages are slices of one logical sequence. Concatenating every page in index order reproduces the exact entry vector, which deep inspection and audit compare entry by entry against a fresh scan of the physical root. Hard-link groups keep their global first-witness identity, so a group whose members land on different pages stays recognizable: page-local checks never require a group to resolve inside one page, while the reassembled sequence applies the full v1 validation. Given a root token, a reader can enumerate the header's page commitments and verify each page independently without loading the whole inventory.
+
+Historical v1 inventories keep their original bytes and digest verification; stores captured before the paged format remain readable, adoptable through recovery, and collectable. `migrate` republishes a ready root as v2 in place: it verifies the historical inventory against the catalog, writes all pages, commits the header atomically, swaps the catalog digest in one generation without changing the directory token, snapshot generation or view lease bindings, and only then removes `inventory.v1.json`. An interrupted migration therefore leaves either the complete historical or the complete paged inventory authoritative — a header the catalog does not commit to is ignored on read, and uncommitted page files are inert. After a restart, `migrate` retries finish the remaining roots under the same tokens, and views leased before migration stay bound and readable throughout.
+
 `catalog.v1.json` includes `version`, `generation`, `refs`, `images`, `snapshots`, `prepared`, `retired`, `views`, and `pins`. Zero-initialized stores are readable before the first commit. The catalog file changes by temp file, sync, atomically replacing the old file, then parent directory sync. Direct access by other writers is outside the node's state protocol.
 
 ### Reference and recovery boundaries
@@ -36,7 +44,7 @@ The node has a single writer flock, `catalog.lock`. All cooperating processes ta
 | `oci` | `OpenLayout`, `OpenRegistry`, `Resolve`, `Export`, `VerifyLayout` |
 | `content` | `Store.Import`, `Store.Copy`, `Store.List` |
 | `layers` | `Decoder.Decode`, `Plan.Close`, parsed whiteout/entry records |
-| `roots` | `Store.Build`, `Store.RecheckPrepared`, `Scan`, `Compare` |
-| `catalog` | `Repository.View/Update`, `Tx.Bind/Prepare/Ready/Retire` |
-| `views` | `Service.Open/Get/Close` and exact snapshot selection |
+| `roots` | `Store.Build`, `Store.RecheckPrepared`, `Store.OpenRoot/Header/Page/PublishPaged`, `Scan`, `Compare` |
+| `catalog` | `Repository.View/Update`, `Tx.Bind/Prepare/Ready/Retire/MigrateRoot` |
+| `views` | `Service.Open/Get/Close/Pages/Page` and exact snapshot selection |
 | `reclaim` | `Manager.Collect/Audit`, independent OCI and root reachability |

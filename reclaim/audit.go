@@ -192,9 +192,9 @@ func (m Manager) auditRoots(ctx context.Context, state catalog.State, o ownershi
 		found[root.Token] = true
 		a.Roots.current(o.rootOwners[snapshot.Chain])
 		if registered {
-			path, _, err := m.Roots.Read(snapshot)
+			view, err := m.Roots.OpenRoot(snapshot)
 			if err == nil && a.Deep {
-				err = verifyTree(ctx, path, snapshot.Inventory)
+				err = verifyTree(ctx, view)
 			}
 			if err != nil {
 				a.issue("root", root.Token, err)
@@ -214,17 +214,13 @@ func (m Manager) auditRoots(ctx context.Context, state catalog.State, o ownershi
 	return ctx.Err()
 }
 
-func verifyTree(ctx context.Context, path string, expected oci.Digest) error {
-	inventory, err := roots.Scan(ctx, path)
+func verifyTree(ctx context.Context, view roots.View) error {
+	inventory, err := roots.Scan(ctx, view.Root)
 	if err != nil {
 		return err
 	}
-	actual, err := inventory.Digest()
-	if err != nil {
-		return err
-	}
-	if actual != expected {
-		return fmt.Errorf("inventory mismatch expected %s got %s", expected, actual)
+	if !roots.SameEntries(inventory, view.Inventory) {
+		return fmt.Errorf("physical root differs from the published inventory")
 	}
 	return nil
 }

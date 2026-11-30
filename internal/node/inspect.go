@@ -3,7 +3,6 @@ package node
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"sort"
@@ -71,6 +70,8 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 type Inspection struct {
 	Snapshot  catalog.Snapshot `json:"snapshot"`
 	Inventory roots.Inventory  `json:"inventory"`
+	Format    int              `json:"format"`
+	Pages     int              `json:"pages"`
 	Verified  bool             `json:"verified"`
 }
 
@@ -81,23 +82,19 @@ func (n *Node) Inspect(ctx context.Context, target views.Target, deep bool) (Ins
 		if err != nil {
 			return err
 		}
-		root, inventory, err := n.Roots.Read(snapshot)
+		view, err := n.Roots.OpenRoot(snapshot)
 		if err != nil {
 			return err
 		}
-		result = Inspection{Snapshot: snapshot, Inventory: inventory}
+		result = Inspection{Snapshot: snapshot, Inventory: view.Inventory, Format: view.Format, Pages: view.Pages}
 		if !deep {
 			return nil
 		}
-		actual, err := roots.Scan(ctx, root)
+		actual, err := roots.Scan(ctx, view.Root)
 		if err != nil {
 			return err
 		}
-		bytes, err := json.Marshal(actual)
-		if err != nil {
-			return err
-		}
-		if roots.InventoryDigest(bytes) != snapshot.Inventory {
+		if !roots.SameEntries(actual, view.Inventory) {
 			return fmt.Errorf("%w: actual root differs from inventory", oci.ErrInvalid)
 		}
 		result.Verified = true

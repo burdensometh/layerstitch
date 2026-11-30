@@ -205,6 +205,19 @@ func (tx *Tx) Retire(chain oci.Digest) (Snapshot, error) {
 	return ready, tx.Commit()
 }
 
+// MigrateRoot republishes a ready snapshot with a new inventory commitment.
+// The directory token, snapshot generation and every view lease binding stay
+// exactly as they are; only the inventory digest changes.
+func (tx *Tx) MigrateRoot(chain oci.Digest, inventory oci.Digest) (Snapshot, error) {
+	ready, ok := tx.State.Snapshots[chain]
+	if !ok || !inventory.Valid() {
+		return Snapshot{}, fmt.Errorf("cannot migrate root %s", chain)
+	}
+	ready.Inventory = inventory
+	tx.State.Snapshots[chain] = ready
+	return ready, tx.Commit()
+}
+
 func (tx *Tx) Pin(name string, chain oci.Digest) error {
 	if !oci.SafeName(name) || !tx.State.hasRoot(chain) {
 		return fmt.Errorf("invalid pin name or root")

@@ -27,11 +27,13 @@ verify-image Verify the complete stored OCI descriptor closure
 verify-layout Verify all reachable OCI objects in an exported or source layout
 chain        Show the ordered physical and logical layer bindings
 recover      Verify and adopt a fully published interrupted root
+migrate      Republish historical v1 root inventories in the paged v2 format
 audit        Reconcile catalog references, OCI objects, and physical snapshot state
 diff         Compare recorded trees, metadata, and link groups of two snapshots
 inspect      Print a snapshot inventory and optionally verify the actual tree
 view-open    Acquire a lease and make a root directory available for mounting
 view-get     Read the details of an active lease
+view-pages   Enumerate or read the paged inventory pages of a leased root
 view-close   Release a view by token
 untag        Remove a local image reference
 pin          Keep a committed snapshot
@@ -59,9 +61,9 @@ type command func(invocation, []string) error
 var commands = map[string]command{
 	"import": importLayout, "pull": pull, "export": exportLayout, "unpack": unpack,
 	"status": status, "inspect": inspect, "verify-image": verifyImage, "verify-layout": verifyLayout,
-	"recover": recovery, "chain": chain,
+	"recover": recovery, "chain": chain, "migrate": migrate,
 	"audit": audit, "diff": diff,
-	"view-open": openView, "view-get": getView, "view-close": closeView,
+	"view-open": openView, "view-get": getView, "view-close": closeView, "view-pages": viewPages,
 	"untag": untag, "pin": pin, "unpin": unpin, "prune": prune,
 }
 

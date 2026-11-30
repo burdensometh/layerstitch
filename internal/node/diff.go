@@ -27,7 +27,7 @@ func (n *Node) Compare(ctx context.Context, left, right views.Target) (roots.Del
 		if err != nil {
 			return err
 		}
-		delta, err = roots.Compare(ctx, a, b)
+		delta, err = roots.Compare(ctx, a, b, from.Inventory, to.Inventory)
 		if err != nil {
 			return err
 		}
