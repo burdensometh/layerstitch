@@ -14,7 +14,7 @@ go test ./...
 sh scripts/demo.sh demo-output
 ```
 
-The demo starts a fixture Distribution server on loopback, pulls amd64, then imports an alternative encoding of the same layer. It verifies two cold snapshots, two warm reuses and the actual root bytes, link identities and mode. It moves the tag to arm64 while leasing the old root, runs a dry-run and two prune passes, then exports the new OCI closure and imports it into a different store. It also reopens the included v1 store snapshot. The demo directory retains receipts, physical roots and OCI layouts.
+The demo starts a fixture Distribution server on loopback, pulls amd64, then imports an alternative encoding of the same layer. It verifies two cold snapshots, two warm reuses and the actual root bytes, link identities and mode, including forward and chained hard links, before and after a restart. It moves the tag to arm64 while leasing the old root, runs a dry-run and two prune passes, then exports the new OCI closure and imports it into a different store. It also reopens the included v1 store snapshot. The demo directory retains receipts, physical roots and OCI layouts.
 
 ```sh
 go test -race ./...
@@ -37,6 +37,7 @@ Place `-store DIR` and `-config FILE` before a command. [example-config.json](ex
 | `verify-image -tag T` | Verify stored manifest, config and layer descriptor bytes. |
 | `unpack -tag T` | Verify compressed bytes and diffIDs, apply changesets, and report reused roots. |
 | `chain -tag T -deep` | Inspect ordered descriptor/diffID/ChainID bindings and stored roots. |
+| `links -tag T` | Report each layer's hard links and the final path each one joins, without building a root. |
 | `inspect -tag T -deep` | Report a root inventory and check the physical tree. Use `-chain ID` for an explicit ancestor. |
 | `diff -from-chain A -to-tag T` | Compare contents, link groups and metadata in two recorded inventories. |
 | `view-open -tag T -ttl 30m` | Acquire a lease on a fixed root. The receipt includes the absolute directory path. |

@@ -137,6 +137,7 @@ func Standard() (*Data, error) {
 		return nil, err
 	}
 	later, err := Archive([]Entry{
+		{Name: "app/reforward", Kind: tar.TypeLink, Link: "app/value"},
 		{Name: "app/value", Data: "new\n", Mode: 0755},
 		{Name: "app/.wh.value"},
 		{Name: "app/.wh.remove"},
@@ -145,6 +146,10 @@ func Standard() (*Data, error) {
 		{Name: "app/opaque", Kind: tar.TypeDir, Mode: 0751, Xattrs: map[string]string{"user.fixture": "layerstitch"}},
 		{Name: "app/link", Kind: tar.TypeSymlink, Link: "value", Mode: 0777},
 		{Name: "app/hard", Kind: tar.TypeLink, Link: "app/value"},
+		{Name: "app/forward", Kind: tar.TypeLink, Link: "app/created"},
+		{Name: "app/later", Kind: tar.TypeLink, Link: "app/created"},
+		{Name: "app/created", Data: "forward-target\n", Mode: 0755},
+		{Name: "app/inherited", Kind: tar.TypeLink, Link: "app/arch"},
 		{Name: "app/switch", Data: "ordinary\n"},
 	})
 	if err != nil {

@@ -26,6 +26,7 @@ status       Show catalog, store, and lease state
 verify-image Verify the complete stored OCI descriptor closure
 verify-layout Verify all reachable OCI objects in an exported or source layout
 chain        Show the ordered physical and logical layer bindings
+links        Explain hard-link grouping per layer before any root is built
 recover      Verify and adopt a fully published interrupted root
 audit        Reconcile catalog references, OCI objects, and physical snapshot state
 diff         Compare recorded trees, metadata, and link groups of two snapshots
@@ -59,7 +60,7 @@ type command func(invocation, []string) error
 var commands = map[string]command{
 	"import": importLayout, "pull": pull, "export": exportLayout, "unpack": unpack,
 	"status": status, "inspect": inspect, "verify-image": verifyImage, "verify-layout": verifyLayout,
-	"recover": recovery, "chain": chain,
+	"recover": recovery, "chain": chain, "links": links,
 	"audit": audit, "diff": diff,
 	"view-open": openView, "view-get": getView, "view-close": closeView,
 	"untag": untag, "pin": pin, "unpin": unpin, "prune": prune,

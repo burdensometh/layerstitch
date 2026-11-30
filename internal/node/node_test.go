@@ -123,6 +123,33 @@ func TestPullLayoutUnpackAndRootMetadata(t *testing.T) {
 	if err != nil || !os.SameFile(x, y) || y.Mode().Perm() != 0755 {
 		t.Fatalf("hard link or mode mismatch: %v", err)
 	}
+	forward, err := os.Stat(filepath.Join(root, "app", "forward"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	later, err := os.Stat(filepath.Join(root, "app", "later"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := os.Stat(filepath.Join(root, "app", "created"))
+	if err != nil || !os.SameFile(created, forward) || !os.SameFile(created, later) {
+		t.Fatalf("forward and chained hard links differ: %v", err)
+	}
+	inherited, err := os.Stat(filepath.Join(root, "app", "inherited"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	arch, err := os.Stat(filepath.Join(root, "app", "arch"))
+	if err != nil || !os.SameFile(arch, inherited) {
+		t.Fatalf("inherited hard link differs: %v", err)
+	}
+	reforward, err := os.Stat(filepath.Join(root, "app", "reforward"))
+	if err != nil || !os.SameFile(reforward, y) || y.Mode().Perm() != 0755 {
+		t.Fatalf("forward link to a rewritten target differs: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "app", "switch", "prior")); err == nil {
+		t.Fatalf("inherited rewrite path survived")
+	}
 	dir := filepath.Join(root, "app", "opaque")
 	info, err := os.Stat(dir)
 	if err != nil || info.Mode().Perm() != 0751 || !info.ModTime().Equal(fixture.Time) {
@@ -143,6 +170,13 @@ func TestPullLayoutUnpackAndRootMetadata(t *testing.T) {
 	}
 	read(t, filepath.Join(parent.RootPath, "app", "value"), "old\n")
 	read(t, filepath.Join(parent.RootPath, "app", "opaque", "old"), "hide\n")
+	read(t, filepath.Join(parent.RootPath, "app", "arch"), "amd64\n")
+	if _, err := os.Stat(filepath.Join(parent.RootPath, "app", "switch", "prior")); err != nil {
+		t.Fatalf("old parent lost its own target: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(parent.RootPath, "app", "inherited")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("parent unexpectedly has the child's link: %v", err)
+	}
 }
 
 func TestCompressionAliasesSameChainButSeparateOCIClosures(t *testing.T) {

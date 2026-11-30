@@ -21,6 +21,8 @@ import (
 type tree struct {
 	root        string
 	directories map[string]layers.Metadata
+	// deferred holds hard links whose targets this layer still has to write.
+	deferred []layers.Entry
 }
 
 func newTree(root string) *tree {
@@ -117,10 +119,27 @@ func (t *tree) apply(ctx context.Context, plan layers.Plan) error {
 			return err
 		}
 	}
+	t.deferred = t.deferred[:0]
 	for _, entry := range plan.Entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if entry.Kind == layers.Hardlink && entry.InLayer {
+			t.deferred = append(t.deferred, entry)
+			continue
+		}
+		if err := t.applyEntry(ctx, plan, entry); err != nil {
+			return fmt.Errorf("apply archive path %q: %w", entry.Path, err)
+		}
+	}
+	// A later replacement can discard a pending link, so consume the list as
+	// it is applied rather than ranging over the slice it may shrink.
+	for len(t.deferred) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entry := t.deferred[0]
+		t.deferred = t.deferred[1:]
 		if err := t.applyEntry(ctx, plan, entry); err != nil {
 			return fmt.Errorf("apply archive path %q: %w", entry.Path, err)
 		}
@@ -166,6 +185,15 @@ func (t *tree) remove(name string) error {
 			delete(t.directories, key)
 		}
 	}
+	// A replacement of this subtree also discards links waiting for a target
+	// that this layer writes, matching the archive order they were applied in.
+	kept := t.deferred[:0]
+	for _, entry := range t.deferred {
+		if entry.Path != name && !strings.HasPrefix(entry.Path, name+"/") {
+			kept = append(kept, entry)
+		}
+	}
+	t.deferred = kept
 	return nil
 }
 
@@ -200,18 +228,25 @@ func (t *tree) applyEntry(ctx context.Context, plan layers.Plan, item layers.Ent
 		}
 		return applyMetadata(dst, item.Kind, item.Metadata)
 	case layers.Hardlink:
-		if err := t.parents(path.Dir(item.Link), false); err != nil {
+		target := item.Resolved
+		if target == "" {
+			target = item.Link
+		}
+		if item.InLayer && target == item.Path {
+			return fmt.Errorf("%w: hard link %q resolves to itself", oci.ErrInvalid, item.Path)
+		}
+		if err := t.parents(path.Dir(target), false); err != nil {
 			return err
 		}
-		target := t.target(item.Link)
-		info, err := os.Lstat(target)
+		source := t.target(target)
+		info, err := os.Lstat(source)
 		if err != nil {
 			return err
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("hard link target must be an available regular file")
 		}
-		return os.Link(target, dst)
+		return os.Link(source, dst)
 	default:
 		return fmt.Errorf("unsupported entry kind %q", item.Kind)
 	}

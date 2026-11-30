@@ -34,6 +34,11 @@ type Entry struct {
 	Size     int64
 	Offset   int64
 	Metadata Metadata
+	// Resolved is the final path a hard-link entry joins after following
+	// later entries of the same layer. InLayer marks a target written by this
+	// layer rather than an inherited file.
+	Resolved string
+	InLayer  bool
 }
 
 type Metadata struct {
@@ -84,7 +89,7 @@ func parse(ctx context.Context, reader *tar.Reader, archive *os.File, plan *Plan
 		}
 		h, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return resolveHardLinks(plan.Entries)
 		}
 		if err != nil {
 			return fmt.Errorf("read layer tar: %w", err)

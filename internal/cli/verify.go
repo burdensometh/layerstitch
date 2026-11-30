@@ -44,6 +44,15 @@ func chain(a invocation, args []string) error {
 	return a.emit(result, err)
 }
 
+func links(a invocation, args []string) error {
+	tag, err := tagFlag(a, args)
+	if err != nil {
+		return err
+	}
+	result, err := a.node.Links(a.ctx, tag)
+	return a.emit(result, err)
+}
+
 func audit(a invocation, args []string) error {
 	f := a.flags()
 	deep := f.Bool("deep", false, "hash stored OCI bytes and physical snapshot files")

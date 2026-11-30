@@ -38,9 +38,18 @@ test "$(cat "$old/app/value")" = new
 test "$(cat "$old/app/arch")" = amd64
 test "$(stat -c %a "$old/app/value")" = 755
 test "$(stat -c %i "$old/app/value")" = "$(stat -c %i "$old/app/hard")"
+test "$(cat "$old/app/created")" = forward-target
+test "$(stat -c %i "$old/app/created")" = "$(stat -c %i "$old/app/forward")"
+test "$(stat -c %i "$old/app/created")" = "$(stat -c %i "$old/app/later")"
+test "$(stat -c %i "$old/app/arch")" = "$(stat -c %i "$old/app/inherited")"
+test "$(cat "$old/app/inherited")" = amd64
+test "$(cat "$old/app/reforward")" = new
 test "$(readlink "$old/app/link")" = value
 test ! -e "$old/app/remove" && test ! -e "$old/app/opaque/old"
 test "$(cat "$old/app/opaque/new")" = keep
+fc links -tag stable >"$work/links.json"
+grep -o '"path":"app/forward","target":"app/created","inLayer":true' "$work/links.json"
+grep -o '"path":"app/inherited","target":"app/arch","inLayer":false' "$work/links.json"
 fc inspect -tag stable -deep >"$work/inspect.json"
 grep -o '"verified":true' "$work/inspect.json"
 fc chain -tag stable -deep >"$work/chain.json"
@@ -61,6 +70,12 @@ fc export -tags stable -out "$work/exported" >"$work/export.json"
 fc verify-layout -layout "$work/exported" >"$work/verify-layout.json"
 "$binary" -store "$work/roundtrip" import -layout "$work/exported" -ref stable -tag arm -platform linux/arm64/v8 >"$work/reimport.json"
 "$binary" -store "$work/roundtrip" unpack -tag arm >"$work/rebuilt.json"
+"$binary" -store "$work/roundtrip" view-open -tag arm -ttl 2m >"$work/rebuilt-open.json"
+rebuilt=$(json_field rootPath "$work/rebuilt-open.json")
+test "$(stat -c %i "$rebuilt/app/created")" = "$(stat -c %i "$rebuilt/app/forward")"
+test "$(stat -c %i "$rebuilt/app/created")" = "$(stat -c %i "$rebuilt/app/later")"
+"$binary" -store "$work/roundtrip" inspect -tag arm -deep >"$work/rebuilt-inspect.json"
+grep -o '"verified":true' "$work/rebuilt-inspect.json"
 fc audit -deep >"$work/audit.json"
 grep -o '"healthy":true' "$work/audit.json"
 test "$(json_field chain "$work/arm.json")" = "$(json_field chain "$work/rebuilt.json")"
