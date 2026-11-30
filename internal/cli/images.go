@@ -35,6 +35,7 @@ func (s selector) target() (oci.Platform, error) {
 func importLayout(a invocation, args []string) error {
 	f := a.flags()
 	path := f.String("layout", "", "directory holding index.json")
+	all := f.Bool("all-platforms", false, "import the complete index graph for every platform")
 	var choice selector
 	choice.flags(f)
 	if err := parse(f, args); err != nil {
@@ -46,6 +47,10 @@ func importLayout(a invocation, args []string) error {
 	platform, err := choice.target()
 	if err != nil {
 		return err
+	}
+	if *all {
+		result, err := a.node.ImportLayoutGraph(a.ctx, *path, choice.ref, choice.tag, platform)
+		return a.emit(result, err)
 	}
 	result, err := a.node.ImportLayout(a.ctx, *path, choice.ref, choice.tag, platform)
 	return a.emit(result, err)

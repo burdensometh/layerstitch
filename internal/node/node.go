@@ -63,6 +63,94 @@ type ImportReceipt struct {
 	WrittenObjects int                `json:"writtenObjects"`
 	ReusedObjects  int                `json:"reusedObjects"`
 	WrittenBytes   int64              `json:"writtenBytes"`
+	Graph          oci.Digest         `json:"graph,omitempty"`
+	Platforms      []oci.Platform     `json:"platforms,omitempty"`
+	GraphObjects   int                `json:"graphObjects,omitempty"`
+}
+
+// GraphImportReceipt describes a graph import: every platform's leaf is
+// selected and bound, and the complete top-level closure is stored once.
+type GraphImportReceipt struct {
+	Binding        catalog.RefBinding `json:"binding"`
+	Graph          oci.Digest         `json:"graph"`
+	Platforms      []oci.Platform     `json:"platforms"`
+	Images         int                `json:"images"`
+	Layers         int                `json:"layers"`
+	WrittenObjects int                `json:"writtenObjects"`
+	ReusedObjects  int                `json:"reusedObjects"`
+	WrittenBytes   int64              `json:"writtenBytes"`
+}
+
+// ImportGraph selects a platform from a complete, all-platform graph rooted at
+// from and stores every reachable object exactly once. The tag is replaced only
+// after all object reads and the catalog commit succeed.
+func (n *Node) ImportGraph(ctx context.Context, source oci.Source, from, tag string, platform oci.Platform) (GraphImportReceipt, error) {
+	if !oci.SafeName(tag) {
+		return GraphImportReceipt{}, fmt.Errorf("invalid target image tag %q", tag)
+	}
+	if err := platform.Validate(); err != nil {
+		return GraphImportReceipt{}, err
+	}
+	graph, metadata, err := oci.ResolveGraph(ctx, source, from)
+	if err != nil {
+		return GraphImportReceipt{}, err
+	}
+	leaves := graph.Images
+	if len(leaves) == 0 {
+		return GraphImportReceipt{}, fmt.Errorf("%w: graph has no Linux image", oci.ErrNotFound)
+	}
+	leaf, found := selectPlatform(leaves, platform)
+	if !found {
+		return GraphImportReceipt{}, fmt.Errorf("%w: no image for %+v", oci.ErrNotFound, platform)
+	}
+	result := GraphImportReceipt{Graph: graph.Top.Digest, Platforms: graph.Platforms(), Images: len(leaves)}
+	for _, image := range leaves {
+		result.Layers += len(image.Layers)
+	}
+	err = n.Catalog.Update(ctx, func(tx *catalog.Tx) error {
+		seen := map[oci.Digest]bool{}
+		for _, desc := range graph.Objects {
+			if seen[desc.Digest] {
+				continue
+			}
+			seen[desc.Digest] = true
+			created, err := n.Content.Import(ctx, desc, func() (io.ReadCloser, error) {
+				if data, ok := metadata[desc.Digest]; ok {
+					return io.NopCloser(bytes.NewReader(data)), nil
+				}
+				return source.Open(ctx, desc)
+			})
+			if err != nil {
+				return fmt.Errorf("import %s: %w", desc.Digest, err)
+			}
+			if created {
+				result.WrittenObjects++
+				result.WrittenBytes += desc.Size
+			} else {
+				result.ReusedObjects++
+			}
+		}
+		var err error
+		result.Binding, err = tx.BindGraph(tag, graph, leaf)
+		return err
+	})
+	return result, err
+}
+
+// selectPlatform follows index order and returns the first graph leaf matching
+// the requested platform, preferring exact variant matches.
+func selectPlatform(images []oci.Image, target oci.Platform) (oci.Image, bool) {
+	for _, image := range images {
+		if target.Matches(image.Platform) && (target.Variant == "" || target.Variant == image.Platform.Variant) {
+			return image, true
+		}
+	}
+	for _, image := range images {
+		if target.Matches(image.Platform) {
+			return image, true
+		}
+	}
+	return oci.Image{}, false
 }
 
 func (n *Node) Import(ctx context.Context, source oci.Source, from, tag string, platform oci.Platform) (ImportReceipt, error) {
@@ -121,16 +209,21 @@ func (n *Node) Export(ctx context.Context, destination string, tags []string) (o
 		if len(tags) == 0 {
 			tags = tx.State.Tags()
 		}
-		images := make([]oci.NamedImage, 0, len(tags))
+		graphs := make([]oci.NamedGraph, 0, len(tags))
 		for _, tag := range tags {
 			_, image, err := tx.State.Image(tag)
 			if err != nil {
 				return err
 			}
-			images = append(images, oci.NamedImage{Name: tag, Image: image})
+			graphs = append(graphs, oci.NamedGraph{Name: tag, Top: image.Manifest, Objects: image.Closure()})
+			if stored, ok := tx.State.TagGraph(tag); ok {
+				// Export the complete multi-platform closure, including the
+				// original nested index bytes, order and annotations.
+				graphs[len(graphs)-1] = oci.NamedGraph{Name: tag, Top: stored.Top, Objects: stored.Objects}
+			}
 		}
 		var err error
-		result, err = oci.Export(ctx, dest, images, n.Content.Copy)
+		result, err = oci.ExportGraphs(ctx, dest, graphs, n.Content.Copy)
 		return err
 	})
 	return result, err
@@ -199,4 +292,15 @@ func (n *Node) ImportLayout(ctx context.Context, path, from, tag string, platfor
 		return ImportReceipt{}, err
 	}
 	return n.Import(ctx, source, from, tag, platform)
+}
+
+// ImportLayoutGraph performs an explicit all-platform import from a local OCI
+// Layout. The complete top graph is stored and the selected platform's leaf is
+// bound to the tag.
+func (n *Node) ImportLayoutGraph(ctx context.Context, path, from, tag string, platform oci.Platform) (GraphImportReceipt, error) {
+	source, err := n.sourceLayout(path)
+	if err != nil {
+		return GraphImportReceipt{}, err
+	}
+	return n.ImportGraph(ctx, source, from, tag, platform)
 }

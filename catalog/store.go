@@ -94,6 +94,10 @@ func (r Repository) read() (State, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return State{}, fmt.Errorf("extra bytes in catalog")
 	}
+	// A catalog written before multi-platform graphs has no "graphs" field.
+	if state.Graphs == nil {
+		state.Graphs = map[oci.Digest]Graph{}
+	}
 	return state, state.Validate()
 }
 
@@ -148,13 +152,78 @@ func (tx *Tx) Bind(tag string, image oci.Image) (RefBinding, error) {
 		return RefBinding{}, err
 	}
 	key := image.Manifest.Digest
-	if prior, ok := tx.State.Refs[tag]; ok && prior.Manifest == key {
+	if prior, ok := tx.State.Refs[tag]; ok && prior.Manifest == key && prior.Graph == "" {
 		return prior, nil
 	}
 	tx.State.Images[key] = image
 	ref := RefBinding{Tag: tag, Generation: tx.State.Generation + 1, Manifest: key}
 	tx.State.Refs[tag] = ref
 	return ref, tx.Commit()
+}
+
+// BindGraph publishes a complete multi-platform graph and binds the tag to one
+// selected leaf manifest. The previous tag binding is replaced only by the
+// successful commit of this call.
+func (tx *Tx) BindGraph(tag string, graph oci.Graph, leaf oci.Image) (RefBinding, error) {
+	if !oci.SafeName(tag) {
+		return RefBinding{}, fmt.Errorf("invalid image tag %q", tag)
+	}
+	if err := graph.Validate(); err != nil {
+		return RefBinding{}, err
+	}
+	if err := leaf.Validate(); err != nil {
+		return RefBinding{}, err
+	}
+	contains := false
+	for _, image := range graph.Images {
+		if image.Manifest.Digest == leaf.Manifest.Digest {
+			contains = true
+			if !sameImage(image, leaf) {
+				return RefBinding{}, fmt.Errorf("%w: selected leaf differs from graph image", oci.ErrInvalid)
+			}
+		}
+	}
+	if !contains {
+		return RefBinding{}, fmt.Errorf("%w: selected leaf %s is not in graph %s", oci.ErrInvalid, leaf.Manifest.Digest, graph.Top.Digest)
+	}
+	key := leaf.Manifest.Digest
+	if prior, ok := tx.State.Refs[tag]; ok && prior.Manifest == key && prior.Graph == graph.Top.Digest {
+		return prior, nil
+	}
+	generation := tx.State.Generation + 1
+	for _, image := range graph.Images {
+		tx.State.Images[image.Manifest.Digest] = image
+	}
+	tx.State.Graphs[graph.Top.Digest] = Graph{
+		Top: graph.Top, Objects: append([]oci.Descriptor(nil), graph.Objects...),
+		Images: graphImageDigests(graph), Platforms: graph.Platforms(), Generation: generation,
+	}
+	ref := RefBinding{Tag: tag, Generation: generation, Manifest: key, Graph: graph.Top.Digest}
+	tx.State.Refs[tag] = ref
+	return ref, tx.Commit()
+}
+
+func graphImageDigests(graph oci.Graph) []oci.Digest {
+	images := make([]oci.Digest, 0, len(graph.Images))
+	for _, image := range graph.Images {
+		images = append(images, image.Manifest.Digest)
+	}
+	return images
+}
+
+func sameImage(a, b oci.Image) bool {
+	if len(a.Layers) != len(b.Layers) || len(a.Diffs) != len(b.Diffs) || a.Platform != b.Platform ||
+		a.Manifest.Digest != b.Manifest.Digest || a.Manifest.Size != b.Manifest.Size || a.Manifest.MediaType != b.Manifest.MediaType ||
+		a.Config.Digest != b.Config.Digest || a.Config.Size != b.Config.Size || a.Config.MediaType != b.Config.MediaType {
+		return false
+	}
+	for i := range a.Layers {
+		if a.Layers[i].Digest != b.Layers[i].Digest || a.Layers[i].Size != b.Layers[i].Size ||
+			a.Layers[i].MediaType != b.Layers[i].MediaType || a.Diffs[i] != b.Diffs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (tx *Tx) Forget(tag string) (bool, error) {

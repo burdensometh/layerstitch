@@ -64,6 +64,27 @@ fc verify-layout -layout "$work/exported" >"$work/verify-layout.json"
 fc audit -deep >"$work/audit.json"
 grep -o '"healthy":true' "$work/audit.json"
 test "$(json_field chain "$work/arm.json")" = "$(json_field chain "$work/rebuilt.json")"
+# Explicit all-platform import: the whole index graph is stored once, each
+# platform is selectable from the exported layout, and both import offline.
+fc import -layout "$root/testdata/v1" -tag graph --all-platforms -platform linux/amd64 >"$work/graph-import.json"
+grep -o '"images":4' "$work/graph-import.json"
+grep -o '"platforms":\[[^]]*\]' "$work/graph-import.json"
+fc export -tags graph -out "$work/graph-exported" >"$work/graph-export.json"
+grep -o '"platforms":2' "$work/graph-export.json"
+# Verify the exported layout before the tag's closure is collected.
+fc verify-layout -layout "$work/graph-exported" >"$work/graph-verify.json"
+grep -o '"manifests":4' "$work/graph-verify.json"
+# Both platforms import from the standalone layout after the source is gone.
+for arch in amd64 arm64/v8; do
+    lane="$work/graph-$(printf '%s' "$arch" | tr / -)"
+    "$binary" -store "$lane" import -layout "$work/graph-exported" -tag graph --all-platforms -platform "linux/$arch" >"$lane.json"
+    grep -o '"images":4' "$lane.json"
+    "$binary" -store "$lane" verify-image -tag graph >/dev/null
+done
+fc untag -tag graph >"$work/graph-untag.json"
+fc prune >"$work/graph-reclaimed.json"
+fc status >"$work/graph-status.json"
+grep -o '"storedBlobs":0' "$work/graph-status.json"
 mkdir "$work/historical"
 tar --no-same-owner --xattrs -xf "$root/testdata/v1-store.tar" -C "$work/historical"
 "$binary" -store "$work/historical/store" inspect -tag demo -deep >"$work/historical-inspect.json"

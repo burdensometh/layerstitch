@@ -52,11 +52,15 @@ type plan struct {
 	roots   map[oci.Digest]bool
 	blobs   map[oci.Digest]bool
 	images  map[oci.Digest]bool
+	tagged  map[oci.Digest]bool
 	visits  int
 }
 
 func newPlan() *plan {
-	return &plan{entries: []Deletion{}, roots: map[oci.Digest]bool{}, blobs: map[oci.Digest]bool{}, images: map[oci.Digest]bool{}}
+	return &plan{
+		entries: []Deletion{}, roots: map[oci.Digest]bool{}, blobs: map[oci.Digest]bool{},
+		images: map[oci.Digest]bool{}, tagged: map[oci.Digest]bool{},
+	}
 }
 
 func (m Manager) now() time.Time {
@@ -94,6 +98,13 @@ func (m Manager) Collect(ctx context.Context, policy Policy) (Report, error) {
 
 func (p *plan) add(kind, id, why string, bytes int64) {
 	p.entries = append(p.entries, Deletion{Kind: kind, ID: id, Reason: why, Bytes: bytes})
+}
+
+// graphLive reports whether at least one tag still binds the graph. A graph
+// whose leaf is shared with another tagged graph is not kept alive by that
+// alone; only a tag binding on the exact graph root retains it.
+func (p *plan) graphLive(key oci.Digest) bool {
+	return p.tagged[key]
 }
 
 func (p *plan) ancestry(state catalog.State, chain oci.Digest) error {
@@ -137,10 +148,61 @@ func (p *plan) markImage(state catalog.State, image oci.Image) error {
 	return p.ancestry(state, latest)
 }
 
+// markGraph retains every object in a stored multi-platform closure and the
+// snapshots of each image leaf, so shared layers keep a single copy while each
+// platform's root chain stays complete.
+func (p *plan) markGraph(state catalog.State, graph catalog.Graph) error {
+	for _, desc := range graph.Objects {
+		p.visits++
+		p.blobs[desc.Digest] = true
+	}
+	for _, leaf := range graph.Images {
+		image, ok := state.Images[leaf]
+		if !ok {
+			return fmt.Errorf("%w: graph image %s is missing", oci.ErrInvalid, leaf)
+		}
+		p.images[leaf] = true
+		if err := p.markAncestry(state, image); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// markAncestry only retains ready roots for an image without touching blobs.
+func (p *plan) markAncestry(state catalog.State, image oci.Image) error {
+	if len(image.Diffs) == 0 {
+		if _, exists := state.Snapshots[oci.EmptyChain]; exists {
+			return p.ancestry(state, oci.EmptyChain)
+		}
+		return nil
+	}
+	var prefix, latest oci.Digest
+	for _, diff := range image.Diffs {
+		prefix = oci.Extend(prefix, diff)
+		p.visits++
+		if _, exists := state.Snapshots[prefix]; exists {
+			latest = prefix
+		}
+	}
+	return p.ancestry(state, latest)
+}
+
 func (m Manager) mark(ctx context.Context, state catalog.State, now time.Time, grace time.Duration) (*plan, error) {
 	p := newPlan()
 	for _, tag := range state.Tags() {
-		_, image, _ := state.Image(tag)
+		binding, image, _ := state.Image(tag)
+		if binding.Graph != "" {
+			graph, ok := state.Graphs[binding.Graph]
+			if !ok {
+				return nil, fmt.Errorf("%w: tag %q graph is missing", oci.ErrInvalid, tag)
+			}
+			p.tagged[binding.Graph] = true
+			if err := p.markGraph(state, graph); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if err := p.markImage(state, image); err != nil {
 			return nil, err
 		}
@@ -165,6 +227,13 @@ func (m Manager) mark(ctx context.Context, state catalog.State, now time.Time, g
 	}
 	for _, token := range sortedKeys(state.Prepared) {
 		p.add("prepared", token, "interrupted-unpack", 0)
+	}
+	// Graphs must be removed before the images they reference, because catalog
+	// validation checks that every stored graph's leaves still exist.
+	for _, key := range sortedKeys(state.Graphs) {
+		if !p.graphLive(key) {
+			p.add("graph", string(key), "no-tag", 0)
+		}
 	}
 	for _, key := range sortedKeys(state.Images) {
 		if !p.images[key] {

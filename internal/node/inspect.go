@@ -20,6 +20,7 @@ type TagSummary struct {
 	Chain    oci.Digest         `json:"chain"`
 	Layers   int                `json:"layers"`
 	Ready    bool               `json:"ready"`
+	Graph    oci.Digest         `json:"graph,omitempty"`
 }
 
 type Status struct {
@@ -49,7 +50,7 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 				return err
 			}
 			_, ready := state.Snapshots[chain]
-			s.Tags = append(s.Tags, TagSummary{Binding: binding, Platform: image.Platform, Chain: chain, Layers: len(image.Layers), Ready: ready})
+			s.Tags = append(s.Tags, TagSummary{Binding: binding, Platform: image.Platform, Chain: chain, Layers: len(image.Layers), Ready: ready, Graph: binding.Graph})
 		}
 		for _, lease := range state.Views {
 			s.Views = append(s.Views, lease)
@@ -111,6 +112,7 @@ type VerifyReport struct {
 	Objects int        `json:"objects"`
 	Bytes   int64      `json:"bytes"`
 	Chain   oci.Digest `json:"chain"`
+	Indexes int        `json:"indexes,omitempty"`
 }
 
 func (n *Node) VerifyImage(ctx context.Context, tag string) (VerifyReport, error) {
@@ -120,13 +122,18 @@ func (n *Node) VerifyImage(ctx context.Context, tag string) (VerifyReport, error
 		if err != nil {
 			return err
 		}
+		graph, hasGraph := tx.State.TagGraph(tag)
 		result.Chain, err = oci.Chain(img.Diffs)
 		if err != nil {
 			return err
 		}
 		var manifest, config bytes.Buffer
 		seen := map[oci.Digest]bool{}
-		for _, desc := range img.Closure() {
+		closure := img.Closure()
+		if hasGraph {
+			closure = graph.Objects
+		}
+		for _, desc := range closure {
 			if seen[desc.Digest] {
 				continue
 			}
@@ -143,6 +150,12 @@ func (n *Node) VerifyImage(ctx context.Context, tag string) (VerifyReport, error
 			}
 			result.Objects++
 			result.Bytes += desc.Size
+			if hasGraph && desc.MediaType == oci.IndexType {
+				result.Indexes++
+			}
+		}
+		if hasGraph && !seen[img.Manifest.Digest] {
+			return fmt.Errorf("%w: stored graph omits the bound manifest", oci.ErrInvalid)
 		}
 		m, err := oci.DecodeManifest(manifest.Bytes())
 		if err != nil {

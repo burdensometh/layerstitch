@@ -86,9 +86,17 @@ func owners(state catalog.State, now time.Time, report *Audit) ownership {
 		blobs: map[oci.Digest]oci.Descriptor{}, blobOwners: map[oci.Digest]int{}, rootOwners: map[oci.Digest]int{},
 	}
 	for _, tag := range state.Tags() {
-		_, image, _ := state.Image(tag)
+		binding, image, _ := state.Image(tag)
 		seen := map[oci.Digest]bool{}
-		for _, desc := range image.Closure() {
+		descriptors := image.Closure()
+		if binding.Graph != "" {
+			if graph, ok := state.Graphs[binding.Graph]; ok {
+				// Every object in the complete multi-platform graph is owned,
+				// so shared layers count once per tag even across platforms.
+				descriptors = append(append([]oci.Descriptor(nil), graph.Objects...), descriptors...)
+			}
+		}
+		for _, desc := range descriptors {
 			if previous, ok := result.blobs[desc.Digest]; ok && previous.Size != desc.Size {
 				report.issue("descriptor", string(desc.Digest), fmt.Errorf("size differs across tags"))
 			}
@@ -98,16 +106,29 @@ func owners(state catalog.State, now time.Time, report *Audit) ownership {
 			}
 			seen[desc.Digest] = true
 		}
-		chain := oci.Digest("")
-		if len(image.Diffs) == 0 && state.Snapshots[oci.EmptyChain].Chain != "" {
-			result.rootOwners[oci.EmptyChain]++
-		}
-		for _, diff := range image.Diffs {
-			chain = oci.Extend(chain, diff)
-			if state.Snapshots[chain].Chain != "" {
-				result.rootOwners[chain]++
+		addChain := func(diffs []oci.Digest) {
+			chain := oci.Digest("")
+			if len(diffs) == 0 && state.Snapshots[oci.EmptyChain].Chain != "" {
+				result.rootOwners[oci.EmptyChain]++
+			}
+			for _, diff := range diffs {
+				chain = oci.Extend(chain, diff)
+				if state.Snapshots[chain].Chain != "" {
+					result.rootOwners[chain]++
+				}
 			}
 		}
+		if binding.Graph != "" {
+			if graph, ok := state.Graphs[binding.Graph]; ok {
+				for _, leaf := range graph.Images {
+					if leafImage, ok := state.Images[leaf]; ok {
+						addChain(leafImage.Diffs)
+					}
+				}
+				continue
+			}
+		}
+		addChain(image.Diffs)
 	}
 	for _, name := range sortedKeys(state.Pins) {
 		result.addAncestry(state, state.Pins[name])
