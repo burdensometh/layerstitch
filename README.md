@@ -32,7 +32,7 @@ Place `-store DIR` and `-config FILE` before a command. [example-config.json](ex
 | --- | --- |
 | `import -layout L -ref REF -tag T -platform linux/amd64` | Select a local OCI image. Omit `-ref` to start at the top index. |
 | `pull -registry http://127.0.0.1:PORT -repository REPO -ref REF -tag T` | Resolve one tag or digest over the local Distribution read API. |
-| `export -tags T,U -out NEW` | Publish a new complete OCI Layout for selected local tags. |
+| `export -tags T,U -out NEW` | Publish a new complete OCI Layout for selected local tags. Add `-gzip-compatible` to rewrite zstd layers as gzip copies for gzip-only readers. |
 | `verify-layout -layout L` | Verify all objects reachable from an OCI layout index. |
 | `verify-image -tag T` | Verify stored manifest, config and layer descriptor bytes. |
 | `unpack -tag T` | Verify compressed bytes and diffIDs, apply changesets, and report reused roots. |
@@ -51,6 +51,6 @@ A `view-open` receipt gives a mount source directory. On a host with mount permi
 
 ## Image scope and storage
 
-Platform resolution follows index order and verifies the selected config. OCI schema 2 index/manifest and Linux image config are supported, with bounded nesting. Plain tar and gzip layers are materialized. Unknown index descriptors are skipped during image selection. Unknown layer encodings in a selected manifest can be stored and exported as opaque bytes, with an explicit unpack error. See [OCI rules](FORMAT.md) for limits, tar subset, object storage and recovery.
+Platform resolution follows index order and verifies the selected config. OCI schema 2 index/manifest and Linux image config are supported, with bounded nesting. Plain tar, gzip and zstd layers are materialized, and a single image may mix them. Every layer ends verification at its own descriptor boundary. Unknown index descriptors are skipped during image selection. Unknown layer encodings in a selected manifest can be stored and exported as opaque bytes, with an explicit unpack error. The ordinary export preserves the original zstd objects; `export -gzip-compatible` additionally publishes a derived layout whose zstd layers are re-encoded as gzip while keeping the same diffID and ChainID. See [OCI rules](FORMAT.md) for limits, tar subset, object storage and recovery.
 
 [The design-to-code map](FORMAT.md#ownership) identifies the seven product modules. [testdata/README.md](testdata/README.md) explains how the checked-in OCI and native persistent v1 samples were generated and how to reopen them.

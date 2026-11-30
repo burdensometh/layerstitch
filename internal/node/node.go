@@ -34,6 +34,9 @@ type Node struct {
 	BeforeDelete func(context.Context, reclaim.Deletion) error
 	AfterRetire  func(context.Context, catalog.Snapshot) error
 	AfterDelete  func(context.Context, reclaim.Deletion) error
+	// BeforeCompatManifest observes each rewritten manifest before the
+	// compatibility layout is published. Returning an error abandons staging.
+	BeforeCompatManifest func(context.Context, oci.Descriptor) error
 }
 
 func Open(dir string, limits Limits) (*Node, error) {
@@ -108,32 +111,65 @@ func (n *Node) Import(ctx context.Context, source oci.Source, from, tag string, 
 	return result, err
 }
 
+type ExportReceipt struct {
+	oci.ExportReceipt
+	ReencodedLayers int `json:"reencodedLayers"`
+}
+
 func (n *Node) Export(ctx context.Context, destination string, tags []string) (oci.ExportReceipt, error) {
+	receipt, _, err := n.export(ctx, destination, tags, false)
+	return receipt, err
+}
+
+// ExportGzipCompatible publishes an OCI Layout whose zstd layers are replaced
+// by gzip copies so that gzip-only readers can consume them. Unchanged layers,
+// the config and the original zstd objects stay in the store and in the tagged
+// image; only the exported layout carries the new manifest and descriptors.
+func (n *Node) ExportGzipCompatible(ctx context.Context, destination string, tags []string) (ExportReceipt, error) {
+	plain, reencoded, err := n.export(ctx, destination, tags, true)
+	return ExportReceipt{ExportReceipt: plain, ReencodedLayers: reencoded}, err
+}
+
+func (n *Node) export(ctx context.Context, destination string, tags []string, compatible bool) (oci.ExportReceipt, int, error) {
 	dest, err := fsx.NewDestination(destination)
 	if err != nil {
-		return oci.ExportReceipt{}, err
+		return oci.ExportReceipt{}, 0, err
 	}
 	if fsx.Within(n.Catalog.Directory, dest) || fsx.Within(dest, n.Catalog.Directory) {
-		return oci.ExportReceipt{}, fmt.Errorf("export destination overlaps node store")
+		return oci.ExportReceipt{}, 0, fmt.Errorf("export destination overlaps node store")
 	}
-	var result oci.ExportReceipt
+	// The shared catalog lock is held for the whole copy so a concurrent
+	// collection cannot retire referenced blobs mid-export.
+	var receipt oci.ExportReceipt
+	var reencoded int
 	err = n.Catalog.View(ctx, func(tx *catalog.Tx) error {
-		if len(tags) == 0 {
-			tags = tx.State.Tags()
+		selected := tags
+		if len(selected) == 0 {
+			selected = tx.State.Tags()
 		}
-		images := make([]oci.NamedImage, 0, len(tags))
-		for _, tag := range tags {
+		seen := map[string]bool{}
+		for _, tag := range selected {
+			if seen[tag] {
+				return fmt.Errorf("duplicate export tag %q", tag)
+			}
+			seen[tag] = true
+		}
+		images := make([]oci.NamedImage, 0, len(selected))
+		for _, tag := range selected {
 			_, image, err := tx.State.Image(tag)
 			if err != nil {
 				return err
 			}
 			images = append(images, oci.NamedImage{Name: tag, Image: image})
 		}
-		var err error
-		result, err = oci.Export(ctx, dest, images, n.Content.Copy)
+		if !compatible {
+			receipt, err = oci.Export(ctx, dest, images, n.Content.Copy)
+			return err
+		}
+		receipt, reencoded, err = n.exportCompatible(ctx, dest, images)
 		return err
 	})
-	return result, err
+	return receipt, reencoded, err
 }
 
 func (n *Node) Untag(ctx context.Context, tag string) (bool, error) {

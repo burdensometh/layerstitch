@@ -4,11 +4,18 @@ LayerStitch implements selected-image import and local materialization based on 
 
 ## Image identities
 
-A descriptor's SHA-256 digest identifies its original byte encoding. A diffID identifies the entire uncompressed tar stream, including its terminal zero padding. Both are checked when decoding a layer. Gzip frames are fully consumed and their checksums verified. The manifest layers and config `rootfs.diff_ids` are vectors in base-to-top order. They must have equal lengths. Optional history rows never add a layer slot.
+A descriptor's SHA-256 digest identifies its original byte encoding. A diffID identifies the entire uncompressed tar stream, including its terminal zero padding. Both are checked when decoding a layer. Plain tar, gzip and zstd layers are materialized; gzip and zstd frames are fully consumed and their checksums verified. A manifest may mix encodings, and each layer validates and applies at its own descriptor boundary. The manifest layers and config `rootfs.diff_ids` are vectors in base-to-top order. They must have equal lengths. Optional history rows never add a layer slot.
 
 For the first layer, ChainID equals its diffID. Each later ChainID is SHA-256 of the prior ChainID, a single space, and that layer's diffID, including their `sha256:` prefixes. An empty image has the internal identity `sha256(layerstitch/empty-chain/v1)`. The policy name is `linux-copy-v1`. Physically separate encodings of one diffID keep independent descriptor byte closures but produce the same logical parent chain.
 
 An export uses standard `oci-layout` version 1.0.0, `index.json`, and descriptor-addressed `blobs/sha256`. Only selected leaf image graphs are exported. Leaf manifest/config/layer object bytes remain as imported. The generated index includes explicit tag annotations. Unknown media in a reachable opaque blob is kept intact.
+
+### Gzip-compatible export
+
+The ordinary export keeps every zstd object byte-for-byte. `export -gzip-compatible` instead publishes a derived layout for readers that only accept gzip layers. Each zstd layer is re-decoded exactly as unpack would, its stored bytes and diffID are verified at the descriptor boundary, and the same tar stream is rewritten as one gzip member. Because the unmodified tar stream is preserved, the new gzip descriptor has the same diffID, ChainID and config `rootfs.diff_ids` as the zstd original. Non-zstd layers, the config and all opaque objects are copied unchanged. Only the affected layer descriptors in the exported manifest change to `application/vnd.oci.image.layer.v1.tar+gzip` with their new digests and sizes; the config, other layers, manifest annotations and unknown extension fields carry over unchanged. The new manifest is addressed by its own digest, and every new descriptor is checked against the written bytes before publication.
+
+Compatibility export reads the local image under a catalog view and writes to a temporary staging directory beside the destination. Nothing is added to the store, no tag or catalog generation changes, and the original zstd objects stay addressable. The staged layout is renamed into place only after every object, the rewritten manifest and `index.json` are synced; a failure or cancellation before that point removes the staging directory and leaves no visible layout, tag change or removed object. The ordinary export remains available before, during and after a failed compatibility attempt.
+
 
 ## Filesystem view
 
@@ -33,9 +40,9 @@ The node has a single writer flock, `catalog.lock`. All cooperating processes ta
 
 | Package | Production APIs |
 | --- | --- |
-| `oci` | `OpenLayout`, `OpenRegistry`, `Resolve`, `Export`, `VerifyLayout` |
+| `oci` | `OpenLayout`, `OpenRegistry`, `Resolve`, `Export`, `VerifyLayout`, `CompatibilityManifest` |
 | `content` | `Store.Import`, `Store.Copy`, `Store.List` |
-| `layers` | `Decoder.Decode`, `Plan.Close`, parsed whiteout/entry records |
+| `layers` | `Decoder.Decode`, `Decoder.RecodeGzip`, `Plan.Close`, parsed whiteout/entry records |
 | `roots` | `Store.Build`, `Store.RecheckPrepared`, `Scan`, `Compare` |
 | `catalog` | `Repository.View/Update`, `Tx.Bind/Prepare/Ready/Retire` |
 | `views` | `Service.Open/Get/Close` and exact snapshot selection |

@@ -12,6 +12,7 @@ import (
 	"os"
 
 	"layerstitch/internal/fsx"
+	"layerstitch/internal/zstd"
 	"layerstitch/oci"
 )
 
@@ -58,6 +59,10 @@ func (d Decoder) Decode(ctx context.Context, descriptor oci.Descriptor, want oci
 		}
 		defer gz.Close()
 		payload = gz
+	case oci.ZstdType:
+		// The zstd reader consumes every concatenated frame and verifies each
+		// frame checksum. A trailing partial frame surfaces as a read error.
+		payload = zstd.NewReader(compressed)
 	default:
 		return Plan{}, fmt.Errorf("%w: layer media type %q", oci.ErrUnsupported, descriptor.MediaType)
 	}

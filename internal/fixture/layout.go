@@ -20,6 +20,8 @@ type Entry struct {
 	Data   string
 	Link   string
 	Mode   int64
+	UID    int
+	GID    int
 	Xattrs map[string]string
 }
 
@@ -51,6 +53,7 @@ func Archive(entries []Entry) ([]byte, error) {
 		}
 		header := &tar.Header{
 			Typeflag: kind, Name: spec.Name, Linkname: spec.Link, Mode: mode, ModTime: Time, Format: tar.FormatPAX, Xattrs: spec.Xattrs,
+			Uid: spec.UID, Gid: spec.GID,
 		}
 		if kind == tar.TypeReg {
 			header.Size = int64(len(spec.Data))

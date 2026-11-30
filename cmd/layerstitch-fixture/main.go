@@ -26,12 +26,18 @@ func run(args []string) error {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	out := flags.String("out", "", "path for layout")
 	ready := flags.String("ready-file", "", "write loopback address here after binding")
+	zstd := flags.Bool("zstd", false, "add a mixed tar/gzip/zstd leaf under the zstd tag")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	data, err := fixture.Standard()
 	if err != nil {
 		return err
+	}
+	if *zstd {
+		if err := fixture.AddZstdLeaf(data); err != nil {
+			return err
+		}
 	}
 	switch args[0] {
 	case "generate":

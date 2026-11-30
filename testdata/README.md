@@ -4,6 +4,8 @@
 
 `v1-store.tar` is the result of importing the fixture with the product CLI, unpacking, creating an actual snapshot pin, verifying the native state, and exporting OCI. Packaging preserves xattrs, timestamps, hard links and empty directories. The archive stores filesystem state made by the original v1 implementation. Extract into a new directory.
 
+`generate -zstd` (and `serve -zstd`) additionally appends a `mixed` leaf whose layers are tar, gzip and zstd in one chain, so native flows can exercise zstd unpack and both export modes. The zstd frames are emitted by the fixture itself without cgo; `layers/reencode_test.go` embeds a libzstd-produced stream to check the decoder against real entropy-coded input.
+
 ```sh
 go run ./cmd/layerstitch-fixture generate -out /tmp/new-layout
 tar --xattrs --no-same-owner -xf testdata/v1-store.tar -C /tmp/empty-dir

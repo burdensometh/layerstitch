@@ -79,6 +79,7 @@ func exportLayout(a invocation, args []string) error {
 	f := a.flags()
 	destination := f.String("out", "", "new OCI Layout directory")
 	names := f.String("tags", "", "comma-separated local tags (all by default)")
+	compatible := f.Bool("gzip-compatible", false, "re-encode zstd layers as gzip for gzip-only readers")
 	if err := parse(f, args); err != nil {
 		return err
 	}
@@ -93,6 +94,10 @@ func exportLayout(a invocation, args []string) error {
 				return invalid(fmt.Sprintf("invalid export tag %q", tag))
 			}
 		}
+	}
+	if *compatible {
+		result, err := a.node.ExportGzipCompatible(a.ctx, *destination, tags)
+		return a.emit(result, err)
 	}
 	result, err := a.node.Export(a.ctx, *destination, tags)
 	return a.emit(result, err)
