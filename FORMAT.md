@@ -10,6 +10,23 @@ For the first layer, ChainID equals its diffID. Each later ChainID is SHA-256 of
 
 An export uses standard `oci-layout` version 1.0.0, `index.json`, and descriptor-addressed `blobs/sha256`. Only selected leaf image graphs are exported. Leaf manifest/config/layer object bytes remain as imported. The generated index includes explicit tag annotations. Unknown media in a reachable opaque blob is kept intact.
 
+## Object storage layouts
+
+Descriptor bytes are content-addressed by their verified SHA-256 digest. Two physical layouts coexist inside one store directory:
+
+- **v1 flat (legacy):** `blobs/sha256/<64 hex>`, one directory holding every object. Reopened historical stores keep serving reads from it unchanged.
+- **v2 sharded:** `objects/v2/sha256/<2 hex>/<62 hex>`, the first two digest hex digits select the shard directory so a large node does not depend on a single flat directory.
+
+Every new import is verified, staged under `incoming/blob-*`, then published into the v2 shard path with an fsync and parent directory sync. Reads (`OpenBlob`, `Copy`) resolve v2 first and fall back to v1. `Copy` verifies each candidate through an isolated buffer: a missing, corrupt or unverifiable replica is skipped in favor of the other layout, and bytes from a failed replica never reach the caller. An object therefore stays readable while both layouts hold a copy, and an unverified replica can never replace a readable original.
+
+`List` and reclamation reconcile by **logical digest**: the two physical copies of one digest are a single object whose bytes must match, counted once. `Remove(digest, size)` deletes every physical replica only after the digest has lost its last reference, re-checking each replica's size first.
+
+### Migration from v1 to v2
+
+`migrate` (and its `-dry-run` preview) moves legacy flat objects into the sharded layout under the writer lock. It needs no separate journal: the v1 directory is itself the resume queue, because an object's original is removed only after its v2 replica has passed full size and digest verification, fsync and directory publication.
+
+For each legacy object the pass stages verified bytes under `incoming/move-*`, renames them into the shard, syncs the shard directory, re-verifies the published replica, and only then removes the v1 original. If a verified shard replica already exists from an interrupted run, the pass re-verifies it and finishes the removal instead of creating another object. Repeating migration creates no additional logical objects and reports zero work once the v1 directory is empty. Interrupted `move-*` staging files are surfaced as `content-stage` deletions with reason `interrupted-migration` and swept by `prune`.
+
 ## Filesystem view
 
 Layer paths are normalized to relative POSIX paths. Regular files, directories, symlinks as filesystem entries, and hard links to available regular-file entries are supported. Devices, unsupported extended metadata and forward hard links produce an explicit failure. Directories created implicitly use the store owner and group, v1 mode 0755, and the Unix epoch. An implicit descendant under an existing directory preserves that directory's metadata unless a current-layer header replaces it. Supported PAX `user.*` xattrs are persisted using base64 in the inventory. File mode, UID, GID, timestamps, symlink targets and hard-link groups are recorded. If the node cannot apply supported metadata on the host, unpack fails at that boundary.
@@ -34,7 +51,7 @@ The node has a single writer flock, `catalog.lock`. All cooperating processes ta
 | Package | Production APIs |
 | --- | --- |
 | `oci` | `OpenLayout`, `OpenRegistry`, `Resolve`, `Export`, `VerifyLayout` |
-| `content` | `Store.Import`, `Store.Copy`, `Store.List` |
+| `content` | `Store.Import`, `Store.Copy`, `Store.List`, `Store.Migrate`, `Store.PhysicalList`, `Store.VerifyPhysical`, `Store.Remove` |
 | `layers` | `Decoder.Decode`, `Plan.Close`, parsed whiteout/entry records |
 | `roots` | `Store.Build`, `Store.RecheckPrepared`, `Scan`, `Compare` |
 | `catalog` | `Repository.View/Update`, `Tx.Bind/Prepare/Ready/Retire` |

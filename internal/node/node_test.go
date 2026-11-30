@@ -330,12 +330,21 @@ func TestPhysicalStoreCorruptionDoesNotPublishLayout(t *testing.T) {
 	ctx := context.Background()
 	n, _, path := nodeWithFixture(t)
 	importImage(t, n, path, "amd64", "app", "linux/amd64")
-	sub := filepath.Join(n.Catalog.Directory, "blobs", "sha256")
-	entries, err := os.ReadDir(sub)
-	if err != nil || len(entries) == 0 {
+	copies, err := n.Content.PhysicalList(ctx)
+	if err != nil || len(copies) == 0 {
 		t.Fatal(err)
 	}
-	name := filepath.Join(sub, entries[0].Name())
+	var name string
+	for _, replica := range copies {
+		if replica.Layout == "v2-sharded" {
+			hex := replica.Digest.Hex()
+			name = filepath.Join(n.Catalog.Directory, "objects", "v2", "sha256", hex[:2], hex[2:])
+			break
+		}
+	}
+	if name == "" {
+		t.Fatal("no sharded object found")
+	}
 	value, err := os.ReadFile(name)
 	if err != nil || len(value) == 0 {
 		t.Fatal(err)

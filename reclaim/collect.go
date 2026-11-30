@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"layerstitch/catalog"
@@ -270,7 +271,11 @@ func (m Manager) blobCandidates(ctx context.Context, p *plan, now time.Time, gra
 		return err
 	}
 	for _, name := range staged {
-		p.add("content-stage", name, "interrupted-import", 0)
+		reason := "interrupted-import"
+		if strings.HasPrefix(name, "move-") {
+			reason = "interrupted-migration"
+		}
+		p.add("content-stage", name, reason, 0)
 	}
 	return nil
 }

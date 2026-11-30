@@ -3,11 +3,11 @@ package reclaim
 import (
 	"context"
 	"fmt"
-	"io"
 	"sort"
 	"time"
 
 	"layerstitch/catalog"
+	"layerstitch/content"
 	"layerstitch/oci"
 	"layerstitch/roots"
 	"layerstitch/views"
@@ -26,18 +26,23 @@ type Count struct {
 }
 
 type Audit struct {
-	Generation     uint64  `json:"generation"`
-	Deep           bool    `json:"deep"`
-	Healthy        bool    `json:"healthy"`
-	AsOfNS         int64   `json:"asOfNS"`
-	Blobs          Count   `json:"blobs"`
-	Roots          Count   `json:"roots"`
-	ActiveViews    int     `json:"activeViews"`
-	ExpiredViews   int     `json:"expiredViews"`
-	Interrupted    int     `json:"interrupted"`
-	Retired        int     `json:"retired"`
-	ContentStaging int     `json:"contentStaging"`
-	RootStaging    int     `json:"rootStaging"`
+	Generation     uint64 `json:"generation"`
+	Deep           bool   `json:"deep"`
+	Healthy        bool   `json:"healthy"`
+	AsOfNS         int64  `json:"asOfNS"`
+	Blobs          Count  `json:"blobs"`
+	Roots          Count  `json:"roots"`
+	ActiveViews    int    `json:"activeViews"`
+	ExpiredViews   int    `json:"expiredViews"`
+	Interrupted    int    `json:"interrupted"`
+	Retired        int    `json:"retired"`
+	ContentStaging int    `json:"contentStaging"`
+	RootStaging    int    `json:"rootStaging"`
+	// LegacyObjects counts physical replicas still held in the v1 flat layout.
+	// Zero means every logical object has completed sharded migration.
+	LegacyObjects int `json:"legacyObjects"`
+	// ShardedObjects counts physical replicas held in the v2 sharded layout.
+	ShardedObjects int     `json:"shardedObjects"`
 	Issues         []Issue `json:"issues"`
 }
 
@@ -148,24 +153,40 @@ func (c *Count) current(owners int) {
 }
 
 func (m Manager) auditObjects(ctx context.Context, o ownership, a *Audit) error {
-	objects, err := m.Objects.List(ctx)
+	copies, err := m.Objects.PhysicalList(ctx)
 	if err != nil {
 		return err
 	}
 	seen := map[oci.Digest]bool{}
-	for _, file := range objects {
-		a.Blobs.current(o.blobOwners[file.Digest])
-		seen[file.Digest] = true
-		desc, known := o.blobs[file.Digest]
-		if !known {
-			desc = oci.Descriptor{MediaType: "application/octet-stream", Digest: file.Digest, Size: file.Bytes}
-		} else if desc.Size != file.Bytes {
-			a.issue("blob", string(file.Digest), fmt.Errorf("size %d expected %d", file.Bytes, desc.Size))
+	sizes := map[oci.Digest]int64{}
+	for _, replica := range copies {
+		switch replica.Layout {
+		case content.LayoutV1:
+			a.LegacyObjects++
+		case content.LayoutV2:
+			a.ShardedObjects++
+		}
+		if prior, ok := sizes[replica.Digest]; ok && prior != replica.Bytes {
+			a.issue("blob", string(replica.Digest), fmt.Errorf("replica sizes differ across layouts"))
+		}
+		sizes[replica.Digest] = replica.Bytes
+		if seen[replica.Digest] {
 			continue
 		}
+		seen[replica.Digest] = true
+		a.Blobs.current(o.blobOwners[replica.Digest])
+		desc, known := o.blobs[replica.Digest]
+		if !known {
+			desc = oci.Descriptor{MediaType: "application/octet-stream", Digest: replica.Digest, Size: replica.Bytes}
+		} else if desc.Size != replica.Bytes {
+			a.issue("blob", string(replica.Digest), fmt.Errorf("size %d expected %d", replica.Bytes, desc.Size))
+		}
 		if a.Deep {
-			if err := m.Objects.Copy(ctx, desc, io.Discard); err != nil {
-				a.issue("blob", string(file.Digest), err)
+			// Verify every physical replica (v1 and v2) of this logical digest
+			// once; a failed replica is reported while the readable original
+			// keeps serving.
+			if err := m.Objects.VerifyPhysical(ctx, desc); err != nil {
+				a.issue("blob", string(replica.Digest), err)
 			}
 		}
 	}

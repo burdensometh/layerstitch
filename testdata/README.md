@@ -13,3 +13,11 @@ bin/layerstitch verify-layout -layout /tmp/empty-dir/oci-export
 ```
 
 The unpack receipt of the historical store should contain `built: 0` and `reused: 2`.
+
+The same reopened store can be migrated to the sharded layout; its flat `blobs/sha256` objects move under `objects/v2/sha256`, after which `verify-image -tag demo` must still pass and a repeated `migrate` reports no work:
+
+```sh
+bin/layerstitch -store /tmp/empty-dir/store migrate
+bin/layerstitch -store /tmp/empty-dir/store verify-image -tag demo
+bin/layerstitch -store /tmp/empty-dir/store migrate
+```

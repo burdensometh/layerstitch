@@ -14,7 +14,7 @@ go test ./...
 sh scripts/demo.sh demo-output
 ```
 
-The demo starts a fixture Distribution server on loopback, pulls amd64, then imports an alternative encoding of the same layer. It verifies two cold snapshots, two warm reuses and the actual root bytes, link identities and mode. It moves the tag to arm64 while leasing the old root, runs a dry-run and two prune passes, then exports the new OCI closure and imports it into a different store. It also reopens the included v1 store snapshot. The demo directory retains receipts, physical roots and OCI layouts.
+The demo starts a fixture Distribution server on loopback, pulls amd64, then imports an alternative encoding of the same layer. It verifies two cold snapshots, two warm reuses and the actual root bytes, link identities and mode. It moves the tag to arm64 while leasing the old root, runs a dry-run and two prune passes, then exports the new OCI closure and imports it into a different store. It migrates the flat object store to the sharded layout and confirms the exported bytes are unchanged. It also reopens the included v1 store snapshot and migrates that historical store. The demo directory retains receipts, physical roots and OCI layouts.
 
 ```sh
 go test -race ./...
@@ -33,6 +33,7 @@ Place `-store DIR` and `-config FILE` before a command. [example-config.json](ex
 | `import -layout L -ref REF -tag T -platform linux/amd64` | Select a local OCI image. Omit `-ref` to start at the top index. |
 | `pull -registry http://127.0.0.1:PORT -repository REPO -ref REF -tag T` | Resolve one tag or digest over the local Distribution read API. |
 | `export -tags T,U -out NEW` | Publish a new complete OCI Layout for selected local tags. |
+| `migrate -dry-run` and `migrate` | Move legacy flat `blobs/sha256` objects into the sharded `objects/v2` store. Resumable and idempotent; verified replicas only. |
 | `verify-layout -layout L` | Verify all objects reachable from an OCI layout index. |
 | `verify-image -tag T` | Verify stored manifest, config and layer descriptor bytes. |
 | `unpack -tag T` | Verify compressed bytes and diffIDs, apply changesets, and report reused roots. |
@@ -52,5 +53,7 @@ A `view-open` receipt gives a mount source directory. On a host with mount permi
 ## Image scope and storage
 
 Platform resolution follows index order and verifies the selected config. OCI schema 2 index/manifest and Linux image config are supported, with bounded nesting. Plain tar and gzip layers are materialized. Unknown index descriptors are skipped during image selection. Unknown layer encodings in a selected manifest can be stored and exported as opaque bytes, with an explicit unpack error. See [OCI rules](FORMAT.md) for limits, tar subset, object storage and recovery.
+
+Object bytes live in a content-addressed store with two coexisting layouts. New imports publish sharded objects under `objects/v2/sha256/<2-hex>/<62-hex>`; historical stores keep their flat `blobs/sha256` objects and serve reads from either layout during the mixed period. `migrate` moves legacy objects into shards without changing any logical digest, resumes after interruption, and never replaces a readable original with an unverified replica. Reclamation accounts by logical digest, so a physical copy is deleted only when its object has lost its last reference. Exported OCI bytes and digests are identical before and after migration.
 
 [The design-to-code map](FORMAT.md#ownership) identifies the seven product modules. [testdata/README.md](testdata/README.md) explains how the checked-in OCI and native persistent v1 samples were generated and how to reopen them.

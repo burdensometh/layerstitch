@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"layerstitch/catalog"
+	"layerstitch/content"
 	"layerstitch/oci"
 	"layerstitch/roots"
 	"layerstitch/views"
@@ -23,16 +24,18 @@ type TagSummary struct {
 }
 
 type Status struct {
-	Version     int                   `json:"version"`
-	Generation  uint64                `json:"generation"`
-	Tags        []TagSummary          `json:"tags"`
-	Snapshots   int                   `json:"snapshots"`
-	Prepared    int                   `json:"prepared"`
-	Retired     int                   `json:"retired"`
-	StoredBlobs int                   `json:"storedBlobs"`
-	StoredBytes int64                 `json:"storedBytes"`
-	Views       []catalog.ViewLease   `json:"views"`
-	Pins        map[string]oci.Digest `json:"pins"`
+	Version        int                   `json:"version"`
+	Generation     uint64                `json:"generation"`
+	Tags           []TagSummary          `json:"tags"`
+	Snapshots      int                   `json:"snapshots"`
+	Prepared       int                   `json:"prepared"`
+	Retired        int                   `json:"retired"`
+	StoredBlobs    int                   `json:"storedBlobs"`
+	StoredBytes    int64                 `json:"storedBytes"`
+	LegacyObjects  int                   `json:"legacyObjects"`
+	ShardedObjects int                   `json:"shardedObjects"`
+	Views          []catalog.ViewLease   `json:"views"`
+	Pins           map[string]oci.Digest `json:"pins"`
 }
 
 func (n *Node) Status(ctx context.Context) (Status, error) {
@@ -62,6 +65,18 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 		s.StoredBlobs = len(objects)
 		for _, object := range objects {
 			s.StoredBytes += object.Bytes
+		}
+		copies, err := n.Content.PhysicalList(ctx)
+		if err != nil {
+			return err
+		}
+		for _, replica := range copies {
+			switch replica.Layout {
+			case content.LayoutV1:
+				s.LegacyObjects++
+			case content.LayoutV2:
+				s.ShardedObjects++
+			}
 		}
 		return nil
 	})
