@@ -20,6 +20,12 @@ const usage = `Usage: layerstitch [-store DIR] [-config FILE] COMMAND [FLAGS]
 
 import       Load a selected image from a local OCI Layout
 pull         Load a selected image from a loopback Distribution v2 registry
+stage        Import an image as a pending promotion without moving the tag
+stage-pull   Stage an image resolved from a loopback Distribution registry
+unpack-stage Build the root of a staged image while the tag serves the old root
+stage-status Report a staged candidate and whether its ChainID is openable
+promote      Atomically switch a tag to its fully ready staged root
+abort        Discard a staged promotion without changing the live tag
 export       Export one or more selected tags as an OCI Layout
 unpack       Apply the verified image layers and publish root snapshots
 status       Show catalog, store, and lease state
@@ -58,6 +64,8 @@ type command func(invocation, []string) error
 
 var commands = map[string]command{
 	"import": importLayout, "pull": pull, "export": exportLayout, "unpack": unpack,
+	"stage": stage, "stage-pull": stagePull, "unpack-stage": unpackStage, "promote": promote,
+	"stage-status": stageStatus, "abort": abort,
 	"status": status, "inspect": inspect, "verify-image": verifyImage, "verify-layout": verifyLayout,
 	"recover": recovery, "chain": chain,
 	"audit": audit, "diff": diff,

@@ -38,6 +38,7 @@ type Audit struct {
 	Retired        int     `json:"retired"`
 	ContentStaging int     `json:"contentStaging"`
 	RootStaging    int     `json:"rootStaging"`
+	Promotions     int     `json:"promotions"`
 	Issues         []Issue `json:"issues"`
 }
 
@@ -59,6 +60,7 @@ func (m Manager) Audit(ctx context.Context, deep bool) (Audit, error) {
 		state := tx.State
 		report.AsOfNS, report.Generation = now.UnixNano(), state.Generation
 		report.Interrupted, report.Retired = len(state.Prepared), len(state.Retired)
+		report.Promotions = len(state.Promotions)
 		owned := owners(state, now, &report)
 		if err := m.auditObjects(ctx, owned, &report); err != nil {
 			return err
@@ -92,6 +94,31 @@ func owners(state catalog.State, now time.Time, report *Audit) ownership {
 			if previous, ok := result.blobs[desc.Digest]; ok && previous.Size != desc.Size {
 				report.issue("descriptor", string(desc.Digest), fmt.Errorf("size differs across tags"))
 			}
+			result.blobs[desc.Digest] = desc
+			if !seen[desc.Digest] {
+				result.blobOwners[desc.Digest]++
+			}
+			seen[desc.Digest] = true
+		}
+		chain := oci.Digest("")
+		if len(image.Diffs) == 0 && state.Snapshots[oci.EmptyChain].Chain != "" {
+			result.rootOwners[oci.EmptyChain]++
+		}
+		for _, diff := range image.Diffs {
+			chain = oci.Extend(chain, diff)
+			if state.Snapshots[chain].Chain != "" {
+				result.rootOwners[chain]++
+			}
+		}
+	}
+	for _, tag := range state.PendingTags() {
+		_, image, err := state.Promotion(tag)
+		if err != nil {
+			report.issue("promotion", tag, err)
+			continue
+		}
+		seen := map[oci.Digest]bool{}
+		for _, desc := range image.Closure() {
 			result.blobs[desc.Digest] = desc
 			if !seen[desc.Digest] {
 				result.blobOwners[desc.Digest]++

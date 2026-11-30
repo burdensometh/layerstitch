@@ -57,6 +57,46 @@ fc prune >"$work/reclaimed.json"
 test ! -e "$old"
 fc prune >"$work/reclaimed-again.json"
 grep -o '"applied":\[\]' "$work/reclaimed-again.json"
+# Staged promotion: prepare arm64 while the tag keeps serving the amd64 root.
+fc import -layout "$root/testdata/v1" -ref amd64 -tag staged -platform linux/amd64 >"$work/staged-import.json"
+fc unpack -tag staged >"$work/staged-unpack.json"
+fc view-open -tag staged -ttl 2m >"$work/staged-open.json"
+stagedOld=$(json_field rootPath "$work/staged-open.json")
+stagedToken=$(json_field token "$work/staged-open.json")
+test "$(cat "$stagedOld/app/arch")" = amd64
+fc stage -layout "$root/testdata/v1" -ref arm64 -tag staged -platform linux/arm64/v8 >"$work/stage.json"
+grep -o '"ready":false' "$work/stage.json"
+# During image preparation and unpack the tag still resolves to the old root.
+fc view-open -tag staged -ttl 2m >"$work/staged-mid.json"
+test "$(json_field rootPath "$work/staged-mid.json")" = "$stagedOld"
+fc stage-status -tag staged >"$work/stage-status-1.json"
+grep -o '"ready":false' "$work/stage-status-1.json"
+fc unpack-stage -tag staged >"$work/stage-unpack.json"
+grep -o '"staged":true' "$work/stage-unpack.json"
+fc stage-status -tag staged >"$work/stage-status-2.json"
+grep -o '"ready":true' "$work/stage-status-2.json"
+newChain=$(json_field chain "$work/stage-status-2.json")
+# The new ChainID is openable before the tag generation changes.
+fc view-open -chain "$newChain" -ttl 2m >"$work/staged-chain-view.json"
+test "$(cat "$(json_field rootPath "$work/staged-chain-view.json")/app/arch")" = arm64
+# Only one promotion from the observed old generation can succeed.
+fc promote -tag staged >"$work/promote.json"
+test "$(json_field chain "$work/promote.json")" = "$newChain"
+if fc promote -tag staged >"$work/promote-again.json" 2>"$work/promote-again.err"; then
+    echo "second promote must fail" >&2
+    exit 1
+fi
+grep -qi conflict "$work/promote-again.err"
+# Post-switch tag views read the new root while the old lease keeps its root.
+fc view-open -tag staged -ttl 2m >"$work/staged-new.json"
+test "$(cat "$(json_field rootPath "$work/staged-new.json")/app/arch")" = arm64
+test "$(cat "$stagedOld/app/arch")" = amd64
+fc view-get -token "$stagedToken" >"$work/staged-held.json"
+test "$(json_field rootPath "$work/staged-held.json")" = "$stagedOld"
+fc view-close -token "$stagedToken" >/dev/null
+fc view-close -token "$(json_field token "$work/staged-mid.json")" >/dev/null
+fc view-close -token "$(json_field token "$work/staged-chain-view.json")" >/dev/null
+fc view-close -token "$(json_field token "$work/staged-new.json")" >/dev/null
 fc export -tags stable -out "$work/exported" >"$work/export.json"
 fc verify-layout -layout "$work/exported" >"$work/verify-layout.json"
 "$binary" -store "$work/roundtrip" import -layout "$work/exported" -ref stable -tag arm -platform linux/arm64/v8 >"$work/reimport.json"

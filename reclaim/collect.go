@@ -145,6 +145,17 @@ func (m Manager) mark(ctx context.Context, state catalog.State, now time.Time, g
 			return nil, err
 		}
 	}
+	// Staged promotions keep their imported closure and any already-built root
+	// prefix alive so the eventual switch has a complete, openable chain.
+	for _, tag := range state.PendingTags() {
+		_, image, err := state.Promotion(tag)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.markImage(state, image); err != nil {
+			return nil, err
+		}
+	}
 	for _, name := range sortedKeys(state.Pins) {
 		if err := p.ancestry(state, state.Pins[name]); err != nil {
 			return nil, err

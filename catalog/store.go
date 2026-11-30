@@ -94,6 +94,9 @@ func (r Repository) read() (State, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return State{}, fmt.Errorf("extra bytes in catalog")
 	}
+	if state.Promotions == nil {
+		state.Promotions = map[string]PendingPromotion{}
+	}
 	return state, state.Validate()
 }
 
@@ -151,6 +154,7 @@ func (tx *Tx) Bind(tag string, image oci.Image) (RefBinding, error) {
 	if prior, ok := tx.State.Refs[tag]; ok && prior.Manifest == key {
 		return prior, nil
 	}
+	delete(tx.State.Promotions, tag)
 	tx.State.Images[key] = image
 	ref := RefBinding{Tag: tag, Generation: tx.State.Generation + 1, Manifest: key}
 	tx.State.Refs[tag] = ref
@@ -162,6 +166,67 @@ func (tx *Tx) Forget(tag string) (bool, error) {
 		return false, nil
 	}
 	delete(tx.State.Refs, tag)
+	delete(tx.State.Promotions, tag)
+	return true, tx.Commit()
+}
+
+// Stage records a verified replacement image for a tag without changing the
+// tag's current binding. The observed binding generation is captured so a
+// later Promote can reject concurrent publications. Restaging a tag replaces
+// its previous candidate and refreshes the observed generation.
+func (tx *Tx) Stage(tag string, image oci.Image) (PendingPromotion, error) {
+	if !oci.SafeName(tag) {
+		return PendingPromotion{}, fmt.Errorf("invalid image tag %q", tag)
+	}
+	if err := image.Validate(); err != nil {
+		return PendingPromotion{}, err
+	}
+	key := image.Manifest.Digest
+	tx.State.Images[key] = image
+	var base uint64
+	if prior, ok := tx.State.Refs[tag]; ok {
+		base = prior.Generation
+	}
+	staged := PendingPromotion{
+		Tag: tag, Manifest: key, BaseGeneration: base, Generation: tx.State.Generation + 1,
+	}
+	tx.State.Promotions[tag] = staged
+	return staged, tx.Commit()
+}
+
+// Promote moves a tag to its staged candidate in one generation. It fails with
+// ErrGenerationConflict when the tag generation observed at staging is no
+// longer current, so two operators promoting from the same old generation
+// cannot both succeed. The full target chain must already have ready roots.
+func (tx *Tx) Promote(tag string) (RefBinding, PendingPromotion, error) {
+	staged, ok := tx.State.Promotions[tag]
+	if !ok {
+		return RefBinding{}, PendingPromotion{}, fmt.Errorf("%w: staged promotion %q", oci.ErrNotFound, tag)
+	}
+	current, exists := tx.State.Refs[tag]
+	if (exists && current.Generation != staged.BaseGeneration) || (!exists && staged.BaseGeneration != 0) {
+		return RefBinding{}, PendingPromotion{}, fmt.Errorf("%w: tag %q moved since staging", ErrGenerationConflict, tag)
+	}
+	image := tx.State.Images[staged.Manifest]
+	chain, err := oci.Chain(image.Diffs)
+	if err != nil {
+		return RefBinding{}, PendingPromotion{}, err
+	}
+	if _, ready := tx.State.Snapshots[chain]; !ready {
+		return RefBinding{}, PendingPromotion{}, fmt.Errorf("%w: staged root %s is not ready", oci.ErrNotFound, chain)
+	}
+	delete(tx.State.Promotions, tag)
+	binding := RefBinding{Tag: tag, Generation: tx.State.Generation + 1, Manifest: staged.Manifest}
+	tx.State.Refs[tag] = binding
+	return binding, staged, tx.Commit()
+}
+
+// AbortPromotion discards a staged candidate without touching the live tag.
+func (tx *Tx) AbortPromotion(tag string) (bool, error) {
+	if _, ok := tx.State.Promotions[tag]; !ok {
+		return false, nil
+	}
+	delete(tx.State.Promotions, tag)
 	return true, tx.Commit()
 }
 

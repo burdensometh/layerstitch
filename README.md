@@ -14,7 +14,7 @@ go test ./...
 sh scripts/demo.sh demo-output
 ```
 
-The demo starts a fixture Distribution server on loopback, pulls amd64, then imports an alternative encoding of the same layer. It verifies two cold snapshots, two warm reuses and the actual root bytes, link identities and mode. It moves the tag to arm64 while leasing the old root, runs a dry-run and two prune passes, then exports the new OCI closure and imports it into a different store. It also reopens the included v1 store snapshot. The demo directory retains receipts, physical roots and OCI layouts.
+The demo starts a fixture Distribution server on loopback, pulls amd64, then imports an alternative encoding of the same layer. It verifies two cold snapshots, two warm reuses and the actual root bytes, link identities and mode. It moves the tag to arm64 while leasing the old root, runs a dry-run and two prune passes, then exports the new OCI closure and imports it into a different store. It also rehearses a staged promotion: arm64 is imported and unpacked while the tag keeps serving amd64, the new ChainID is opened before the switch, one promotion succeeds and a second is rejected as a generation conflict while the old lease keeps reading its root. It also reopens the included v1 store snapshot. The demo directory retains receipts, physical roots and OCI layouts.
 
 ```sh
 go test -race ./...
@@ -32,6 +32,10 @@ Place `-store DIR` and `-config FILE` before a command. [example-config.json](ex
 | --- | --- |
 | `import -layout L -ref REF -tag T -platform linux/amd64` | Select a local OCI image. Omit `-ref` to start at the top index. |
 | `pull -registry http://127.0.0.1:PORT -repository REPO -ref REF -tag T` | Resolve one tag or digest over the local Distribution read API. |
+| `stage -layout L -ref REF -tag T` and `stage-pull -registry ... -tag T` | Import a replacement image into a pending promotion slot without moving the tag. |
+| `unpack-stage -tag T` | Build the staged root while the tag keeps serving its current root. |
+| `stage-status -tag T` | Report the staged candidate, its readiness and openable ChainID. |
+| `promote -tag T` and `abort -tag T` | Switch the tag to its fully ready staged root, or discard the candidate. |
 | `export -tags T,U -out NEW` | Publish a new complete OCI Layout for selected local tags. |
 | `verify-layout -layout L` | Verify all objects reachable from an OCI layout index. |
 | `verify-image -tag T` | Verify stored manifest, config and layer descriptor bytes. |
@@ -48,6 +52,12 @@ Place `-store DIR` and `-config FILE` before a command. [example-config.json](ex
 | `status` and `audit -deep` | Show bindings, root and lease counts, and optionally verify stored bytes and physical roots. |
 
 A `view-open` receipt gives a mount source directory. On a host with mount permission, the caller can use a read-only bind mount and must retain the view until consumers finish and unmount. The independent demo uses file reads, `stat`, link inspection and inventory verification on the directory itself. The store directory and its filesystem contents are trusted, and its root paths are owned by the local node. A single writer lock serializes long imports, unpack and collection. This guarantees straightforward publication and cleanup at the cost of concurrent writer throughput.
+
+## Staged promotion
+
+`stage` and `stage-pull` verify and store a replacement image into a per-tag pending promotion slot. The live `refs` binding is not touched, so while the new image is being imported and `unpack-stage` is materializing its root, every `view-open -tag` still resolves the old root. The staged image's closure and any already-built root prefix are retained by `prune` and counted by `audit`.
+
+`promote` is the only operation that moves the tag, and it refuses unless the complete staged chain already has ready roots (the same root that `view-open -chain` can open in advance). Its receipt names the tag generation that actually went live (`binding.generation`), the observed generation it replaced (`fromGeneration`) and the openable ChainID. The promotion records the tag generation observed at staging: two operators staging from the same old generation cannot both win — the first `promote` advances the tag and the second fails with a catalog generation conflict, leaving the tag unchanged. Views leased before the switch stay bound to their original root token; only leases opened afterward see the new generation. `abort` discards a candidate without disturbing the live tag, after which normal collection reclaims its exclusive objects.
 
 ## Image scope and storage
 

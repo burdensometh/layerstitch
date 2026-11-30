@@ -20,6 +20,15 @@ type TagSummary struct {
 	Chain    oci.Digest         `json:"chain"`
 	Layers   int                `json:"layers"`
 	Ready    bool               `json:"ready"`
+	Staged   *StagedSummary     `json:"staged,omitempty"`
+}
+
+// StagedSummary describes the candidate waiting to replace a tag's root.
+type StagedSummary struct {
+	Manifest       oci.Digest `json:"manifest"`
+	BaseGeneration uint64     `json:"baseGeneration"`
+	Chain          oci.Digest `json:"chain"`
+	Ready          bool       `json:"ready"`
 }
 
 type Status struct {
@@ -29,6 +38,7 @@ type Status struct {
 	Snapshots   int                   `json:"snapshots"`
 	Prepared    int                   `json:"prepared"`
 	Retired     int                   `json:"retired"`
+	Promotions  int                   `json:"promotions"`
 	StoredBlobs int                   `json:"storedBlobs"`
 	StoredBytes int64                 `json:"storedBytes"`
 	Views       []catalog.ViewLease   `json:"views"`
@@ -41,7 +51,7 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 		state := tx.State
 		s.Version, s.Generation = state.Version, state.Generation
 		s.Snapshots, s.Prepared, s.Retired = len(state.Snapshots), len(state.Prepared), len(state.Retired)
-		s.Pins = state.Pins
+		s.Promotions, s.Pins = len(state.Promotions), state.Pins
 		for _, tag := range state.Tags() {
 			binding, image, _ := state.Image(tag)
 			chain, err := oci.Chain(image.Diffs)
@@ -49,7 +59,20 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 				return err
 			}
 			_, ready := state.Snapshots[chain]
-			s.Tags = append(s.Tags, TagSummary{Binding: binding, Platform: image.Platform, Chain: chain, Layers: len(image.Layers), Ready: ready})
+			summary := TagSummary{Binding: binding, Platform: image.Platform, Chain: chain, Layers: len(image.Layers), Ready: ready}
+			if staged, ok := state.Promotions[tag]; ok {
+				candidate := state.Images[staged.Manifest]
+				stagedChain, err := oci.Chain(candidate.Diffs)
+				if err != nil {
+					return err
+				}
+				_, stagedReady := state.Snapshots[stagedChain]
+				summary.Staged = &StagedSummary{
+					Manifest: staged.Manifest, BaseGeneration: staged.BaseGeneration,
+					Chain: stagedChain, Ready: stagedReady,
+				}
+			}
+			s.Tags = append(s.Tags, summary)
 		}
 		for _, lease := range state.Views {
 			s.Views = append(s.Views, lease)

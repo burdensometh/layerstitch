@@ -2,6 +2,7 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -14,10 +15,25 @@ const Version = 1
 const Policy = "linux-copy-v1"
 const MaxRecords = 100000
 
+// ErrGenerationConflict reports that a staged promotion was based on a tag
+// generation that another writer has already superseded.
+var ErrGenerationConflict = errors.New("catalog tag generation conflict")
+
 type RefBinding struct {
 	Tag        string     `json:"tag"`
 	Generation uint64     `json:"generation"`
 	Manifest   oci.Digest `json:"manifest"`
+}
+
+// PendingPromotion is a fully imported image staged for a tag while the tag
+// itself keeps serving its previous generation. BaseGeneration is the tag
+// generation the staging observed; promotion only succeeds while it is still
+// current.
+type PendingPromotion struct {
+	Tag            string     `json:"tag"`
+	Manifest       oci.Digest `json:"manifest"`
+	BaseGeneration uint64     `json:"baseGeneration"`
+	Generation     uint64     `json:"generation"`
 }
 
 type Snapshot struct {
@@ -54,22 +70,23 @@ func (l ViewLease) Active(now time.Time) bool {
 }
 
 type State struct {
-	Version    int                       `json:"version"`
-	Generation uint64                    `json:"generation"`
-	Refs       map[string]RefBinding     `json:"refs"`
-	Images     map[oci.Digest]oci.Image  `json:"images"`
-	Snapshots  map[oci.Digest]Snapshot   `json:"snapshots"`
-	Prepared   map[string]PreparedUnpack `json:"prepared"`
-	Retired    map[string]Snapshot       `json:"retired"`
-	Views      map[string]ViewLease      `json:"views"`
-	Pins       map[string]oci.Digest     `json:"pins"`
+	Version    int                         `json:"version"`
+	Generation uint64                      `json:"generation"`
+	Refs       map[string]RefBinding       `json:"refs"`
+	Images     map[oci.Digest]oci.Image    `json:"images"`
+	Snapshots  map[oci.Digest]Snapshot     `json:"snapshots"`
+	Prepared   map[string]PreparedUnpack   `json:"prepared"`
+	Retired    map[string]Snapshot         `json:"retired"`
+	Views      map[string]ViewLease        `json:"views"`
+	Pins       map[string]oci.Digest       `json:"pins"`
+	Promotions map[string]PendingPromotion `json:"promotions,omitempty"`
 }
 
 func newState() State {
 	return State{
 		Version: Version, Refs: map[string]RefBinding{}, Images: map[oci.Digest]oci.Image{},
 		Snapshots: map[oci.Digest]Snapshot{}, Prepared: map[string]PreparedUnpack{}, Retired: map[string]Snapshot{},
-		Views: map[string]ViewLease{}, Pins: map[string]oci.Digest{},
+		Views: map[string]ViewLease{}, Pins: map[string]oci.Digest{}, Promotions: map[string]PendingPromotion{},
 	}
 }
 
@@ -102,16 +119,22 @@ func checkLink(chain, parent, diff oci.Digest) bool {
 
 func (s State) Validate() error {
 	if s.Version != Version || s.Refs == nil || s.Images == nil || s.Snapshots == nil || s.Prepared == nil ||
-		s.Retired == nil || s.Views == nil || s.Pins == nil {
+		s.Retired == nil || s.Views == nil || s.Pins == nil || s.Promotions == nil {
 		return fmt.Errorf("invalid catalog v1 header")
 	}
-	size := len(s.Refs) + len(s.Images) + len(s.Snapshots) + len(s.Prepared) + len(s.Retired) + len(s.Views) + len(s.Pins)
+	size := len(s.Refs) + len(s.Images) + len(s.Snapshots) + len(s.Prepared) + len(s.Retired) + len(s.Views) + len(s.Pins) + len(s.Promotions)
 	if size > MaxRecords {
 		return fmt.Errorf("catalog entry limit exceeded")
 	}
 	for tag, entry := range s.Refs {
 		if !oci.SafeName(tag) || entry.Tag != tag || !s.knownImage(entry.Manifest) || !s.validGeneration(entry.Generation) {
 			return fmt.Errorf("invalid reference %q", tag)
+		}
+	}
+	for tag, staged := range s.Promotions {
+		if !oci.SafeName(tag) || staged.Tag != tag || !s.knownImage(staged.Manifest) ||
+			!s.validGeneration(staged.Generation) || !s.validRefGeneration(staged.BaseGeneration) {
+			return fmt.Errorf("invalid staged promotion %q", tag)
 		}
 	}
 	for id, image := range s.Images {
@@ -176,6 +199,12 @@ func (s State) validGeneration(v uint64) bool {
 	return v > 0 && v <= s.Generation
 }
 
+// validRefGeneration accepts the zero generation, which denotes a tag that did
+// not exist when a promotion was staged, plus committed generations.
+func (s State) validRefGeneration(v uint64) bool {
+	return v == 0 || s.validGeneration(v)
+}
+
 func (s State) knownImage(key oci.Digest) bool {
 	_, ok := s.Images[key]
 	return ok
@@ -209,4 +238,28 @@ func (s State) ImageChain(tag string) (oci.Digest, error) {
 		return "", err
 	}
 	return oci.Chain(image.Diffs)
+}
+
+// Promotion returns the image staged for a tag without moving the tag itself.
+func (s State) Promotion(tag string) (PendingPromotion, oci.Image, error) {
+	staged, ok := s.Promotions[tag]
+	if !ok {
+		return PendingPromotion{}, oci.Image{}, fmt.Errorf("%w: staged promotion %q", oci.ErrNotFound, tag)
+	}
+	return staged, s.Images[staged.Manifest], nil
+}
+
+func (s State) HasPromotion(tag string) bool {
+	_, ok := s.Promotions[tag]
+	return ok
+}
+
+// PendingTags lists tags with a staged promotion in stable order.
+func (s State) PendingTags() []string {
+	tags := make([]string, 0, len(s.Promotions))
+	for name := range s.Promotions {
+		tags = append(tags, name)
+	}
+	sort.Strings(tags)
+	return tags
 }

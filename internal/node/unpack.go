@@ -25,6 +25,7 @@ type LayerReceipt struct {
 
 type UnpackReceipt struct {
 	Binding catalog.RefBinding `json:"binding"`
+	Staged  bool               `json:"staged,omitempty"`
 	Chain   oci.Digest         `json:"chain"`
 	Built   int                `json:"built"`
 	Reused  int                `json:"reused"`
@@ -32,13 +33,22 @@ type UnpackReceipt struct {
 }
 
 func (n *Node) Unpack(ctx context.Context, tag string) (UnpackReceipt, error) {
-	result := UnpackReceipt{Layers: []LayerReceipt{}}
+	return n.unpackTarget(ctx, tag, false)
+}
+
+func (n *Node) unpackTarget(ctx context.Context, tag string, staged bool) (UnpackReceipt, error) {
+	result := UnpackReceipt{Layers: []LayerReceipt{}, Staged: staged}
 	err := n.Catalog.Update(ctx, func(tx *catalog.Tx) error {
-		binding, image, err := tx.State.Image(tag)
+		binding, _, err := tx.State.Image(tag)
+		if err == nil {
+			result.Binding = binding
+		} else if !staged {
+			return err
+		}
+		image, err := resolveTargetImage(tx.State, tag, staged)
 		if err != nil {
 			return err
 		}
-		result.Binding = binding
 		if len(image.Layers) == 0 {
 			part, err := n.unpackLayer(ctx, tx, image.Manifest.Digest, oci.EmptyChain, "", "", oci.Descriptor{})
 			if err != nil {

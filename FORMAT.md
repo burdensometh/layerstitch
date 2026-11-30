@@ -20,11 +20,14 @@ A whiteout targets only inherited entries. A regular whiteout removes an inherit
 
 The node has a single writer flock, `catalog.lock`. All cooperating processes take that lock. Imports verify incoming bytes before atomic storage, then publish the bound tag and complete closure in one catalog generation. Layer unpack commits a prepared token, constructs and syncs a private directory, atomically renames it under `roots/`, then commits ready. Each physical root has an independently allocated directory token. A pending catalog record and root orphan can survive a failed process. Recovery can validate and adopt a complete candidate still associated with the current image, or leave it for `prune`. A later retry uses a new token. `inventory.v1.json` is canonical JSON and addresses `SHA256("layerstitch/root-inventory/v1" + NUL + JSON)`.
 
-`catalog.v1.json` includes `version`, `generation`, `refs`, `images`, `snapshots`, `prepared`, `retired`, `views`, and `pins`. Zero-initialized stores are readable before the first commit. The catalog file changes by temp file, sync, atomically replacing the old file, then parent directory sync. Direct access by other writers is outside the node's state protocol.
+`catalog.v1.json` includes `version`, `generation`, `refs`, `images`, `snapshots`, `prepared`, `retired`, `views`, `pins`, and optional `promotions`. Zero-initialized stores are readable before the first commit. The catalog file changes by temp file, sync, atomically replacing the old file, then parent directory sync. Direct access by other writers is outside the node's state protocol.
+
+A `promotions` entry is a fully imported image staged for a tag without moving the tag's `refs` binding. It records the candidate manifest, the catalog generation of the staging commit, and `baseGeneration`: the tag generation observed at staging (zero when the tag did not yet exist). A promotion moves the tag only while the observed generation is still current and the complete candidate chain has ready roots; otherwise it fails with a generation conflict and changes nothing. Re-staging a tag replaces its candidate, a direct bind or untag invalidates it, and an aborted candidate's exclusive objects return through normal prune reachability.
 
 ### Reference and recovery boundaries
 
 - Image tag roots keep all raw objects from the selected manifest closure and any ready layer prefixes.
+- Staged promotions keep their imported image closure and ready root prefixes independently of the live tag, so a later `promote` always has a complete, openable chain.
 - Snapshot pins and unexpired views keep the exact root and its entire parent chain. These consumers do not rely on already-applied raw layer bytes.
 - Prune identifies child-first snapshot retirements, commits retired physical tokens, removes only those directory tokens, then clears each retirement record. A retry can finish remaining records. The write lock spans mark and sweep. The grace policy retains young ready roots and their parents plus young unreferenced OCI blobs.
 - Reopened processes check the JSON and adoption witnesses. `audit` reports differences rather than mutating data. Publication, layer decode, lease bind and deletion expose optional test hooks and clock replacement through Go APIs.
@@ -37,6 +40,6 @@ The node has a single writer flock, `catalog.lock`. All cooperating processes ta
 | `content` | `Store.Import`, `Store.Copy`, `Store.List` |
 | `layers` | `Decoder.Decode`, `Plan.Close`, parsed whiteout/entry records |
 | `roots` | `Store.Build`, `Store.RecheckPrepared`, `Scan`, `Compare` |
-| `catalog` | `Repository.View/Update`, `Tx.Bind/Prepare/Ready/Retire` |
+| `catalog` | `Repository.View/Update`, `Tx.Bind/Prepare/Ready/Retire/Stage/Promote/AbortPromotion` |
 | `views` | `Service.Open/Get/Close` and exact snapshot selection |
 | `reclaim` | `Manager.Collect/Audit`, independent OCI and root reachability |
