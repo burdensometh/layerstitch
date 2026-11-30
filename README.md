@@ -28,10 +28,12 @@ Benchmarks cover a 513-descriptor platform lookup, verified gzip expansion and t
 
 Place `-store DIR` and `-config FILE` before a command. [example-config.json](example-config.json) defines the blob and expanded-layer byte limits. Paths inside the JSON configuration resolve relative to the file. Each operation prints a JSON receipt. Usage errors exit 2 and operational failures exit 1. Commands with partial progress include the completed steps in their receipts.
 
+`import` and `pull` accept repeated `-mirror` sources. The primary source alone resolves the tag or digest and selects the platform; mirrors are only asked for objects by the digest the primary already chose. If a primary object read fails, ends early or returns the wrong bytes, the object is read again from the primary first, then from each mirror in order. A read is validated against the descriptor before it is stored, so a mirror whose same-named tag points at another image cannot change the selection or substitute bytes. Import receipts report `mirrorObjects`, `mirrorBytes` and the per-object `mirroredObjects` list (`digest`, `source` index, `bytes`). When no candidate can supply an object, the import fails and any previously published tag, its closure and its offline export remain unchanged.
+
 | Entry | Effect |
 | --- | --- |
-| `import -layout L -ref REF -tag T -platform linux/amd64` | Select a local OCI image. Omit `-ref` to start at the top index. |
-| `pull -registry http://127.0.0.1:PORT -repository REPO -ref REF -tag T` | Resolve one tag or digest over the local Distribution read API. |
+| `import -layout L -ref REF -tag T -platform linux/amd64 [-mirror L2 ...]` | Select a local OCI image. Omit `-ref` to start at the top index. |
+| `pull -registry http://127.0.0.1:PORT -repository REPO -ref REF -tag T [-mirror URL ...]` | Resolve one tag or digest over the local Distribution read API. |
 | `export -tags T,U -out NEW` | Publish a new complete OCI Layout for selected local tags. |
 | `verify-layout -layout L` | Verify all objects reachable from an OCI layout index. |
 | `verify-image -tag T` | Verify stored manifest, config and layer descriptor bytes. |

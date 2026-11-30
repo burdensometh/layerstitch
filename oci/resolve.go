@@ -10,36 +10,80 @@ import (
 const maxIndexDepth = 16
 const maxVisitedDescriptors = 8192
 
+// Resolved is the result of selecting one image from a source list.
+//
+// Sources[0] is authoritative for reference lookup. Every source may supply
+// digest-addressed objects, but a mirror entry is never consulted: a mirror's
+// same-named tag may point at an entirely different image. Origins records the
+// zero-based source index that supplied each selected metadata object, where
+// zero is the primary source.
+type Resolved struct {
+	Image    Image
+	Metadata map[Digest][]byte
+	Origins  map[Digest]int
+}
+
 type Resolver struct {
-	source        Source
+	sources       []Source
 	platform      Platform
 	visits        int
 	active        map[Digest]bool
 	metadata      map[Digest][]byte
+	origins       map[Digest]int
 	metadataBytes int64
 }
 
+// Resolve selects an image using only source for reference lookup and object
+// reads.
 func Resolve(ctx context.Context, source Source, ref string, platform Platform) (Image, map[Digest][]byte, error) {
-	if err := platform.Validate(); err != nil {
-		return Image{}, nil, err
-	}
-	entry, err := source.Entry(ctx, ref)
+	resolved, err := ResolveSources(ctx, []Source{source}, ref, platform)
 	if err != nil {
 		return Image{}, nil, err
 	}
-	r := Resolver{source: source, platform: platform, active: make(map[Digest]bool), metadata: make(map[Digest][]byte)}
+	return resolved.Image, resolved.Metadata, nil
+}
+
+// ResolveSources selects an image from the first source and completes the
+// selected manifest, config and index reads from any later source when an
+// earlier read fails. Later sources are never asked for a tag or digest entry,
+// and every fallback read is checked against the descriptor digest already
+// chosen by the primary source.
+func ResolveSources(ctx context.Context, sources []Source, ref string, platform Platform) (Resolved, error) {
+	if len(sources) == 0 {
+		return Resolved{}, fmt.Errorf("%w: no image source", ErrInvalid)
+	}
+	for _, source := range sources {
+		if source == nil {
+			return Resolved{}, fmt.Errorf("%w: nil image source", ErrInvalid)
+		}
+	}
+	if err := platform.Validate(); err != nil {
+		return Resolved{}, err
+	}
+	entry, err := sources[0].Entry(ctx, ref)
+	if err != nil {
+		return Resolved{}, err
+	}
+	r := Resolver{
+		sources: sources, platform: platform, active: make(map[Digest]bool),
+		metadata: make(map[Digest][]byte), origins: make(map[Digest]int),
+	}
 	img, found, err := r.selectImage(ctx, entry, 0)
 	if err != nil {
-		return Image{}, nil, err
+		return Resolved{}, err
 	}
 	if !found {
-		return Image{}, nil, fmt.Errorf("%w: no image for %+v", ErrNotFound, platform)
+		return Resolved{}, fmt.Errorf("%w: no image for %+v", ErrNotFound, platform)
 	}
 	selected := map[Digest][]byte{
 		img.Manifest.Digest: r.metadata[img.Manifest.Digest],
 		img.Config.Digest:   r.metadata[img.Config.Digest],
 	}
-	return img, selected, nil
+	origins := map[Digest]int{
+		img.Manifest.Digest: r.origins[img.Manifest.Digest],
+		img.Config.Digest:   r.origins[img.Config.Digest],
+	}
+	return Resolved{Image: img, Metadata: selected, Origins: origins}, nil
 }
 
 func (r *Resolver) read(ctx context.Context, d Descriptor) ([]byte, error) {
@@ -52,21 +96,41 @@ func (r *Resolver) read(ctx context.Context, d Descriptor) ([]byte, error) {
 	if d.Size+r.metadataBytes > 64<<20 {
 		return nil, fmt.Errorf("%w: resolver metadata budget exceeded", ErrInvalid)
 	}
-	reader, err := r.source.Open(ctx, d)
+	var failures []error
+	for index, source := range r.sources {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		data, err := readMetadataFrom(ctx, source, d)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("source %d: %w", index, err))
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
+			continue
+		}
+		r.metadata[d.Digest] = data
+		r.origins[d.Digest] = index
+		r.metadataBytes += int64(len(data))
+		return data, nil
+	}
+	return nil, fmt.Errorf("metadata %s: %w", d.Digest, errors.Join(failures...))
+}
+
+func readMetadataFrom(ctx context.Context, source Source, d Descriptor) ([]byte, error) {
+	reader, err := source.Open(ctx, d)
 	if err != nil {
 		return nil, err
 	}
-	bytes, readErr := ReadMetadata(reader)
+	data, readErr := ReadMetadata(reader)
 	closeErr := reader.Close()
 	if err := errors.Join(readErr, closeErr); err != nil {
 		return nil, err
 	}
-	if err := Match(d, bytes); err != nil {
+	if err := Match(d, data); err != nil {
 		return nil, err
 	}
-	r.metadata[d.Digest] = bytes
-	r.metadataBytes += int64(len(bytes))
-	return bytes, nil
+	return data, nil
 }
 
 func (r *Resolver) selectImage(ctx context.Context, d Descriptor, depth int) (Image, bool, error) {

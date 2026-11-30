@@ -32,11 +32,33 @@ func (s selector) target() (oci.Platform, error) {
 	return p, nil
 }
 
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+
+func (s *stringList) Set(value string) error {
+	if value == "" {
+		return fmt.Errorf("empty value")
+	}
+	*s = append(*s, value)
+	return nil
+}
+
+type importFlags struct {
+	selector
+	mirrors stringList
+}
+
+func (i *importFlags) flags(f *flag.FlagSet, mirrorHelp string) {
+	i.selector.flags(f)
+	f.Var(&i.mirrors, "mirror", mirrorHelp)
+}
+
 func importLayout(a invocation, args []string) error {
 	f := a.flags()
 	path := f.String("layout", "", "directory holding index.json")
-	var choice selector
-	choice.flags(f)
+	var choice importFlags
+	choice.flags(f, "additional OCI Layout for digest-addressed objects (repeatable, tried in order)")
 	if err := parse(f, args); err != nil {
 		return err
 	}
@@ -47,7 +69,8 @@ func importLayout(a invocation, args []string) error {
 	if err != nil {
 		return err
 	}
-	result, err := a.node.ImportLayout(a.ctx, *path, choice.ref, choice.tag, platform)
+	paths := append([]string{*path}, choice.mirrors...)
+	result, err := a.node.ImportLayouts(a.ctx, paths, choice.ref, choice.tag, platform)
 	return a.emit(result, err)
 }
 
@@ -55,8 +78,8 @@ func pull(a invocation, args []string) error {
 	f := a.flags()
 	address := f.String("registry", "", "loopback registry base URL")
 	repo := f.String("repository", "", "repository name under /v2")
-	var choice selector
-	choice.flags(f)
+	var choice importFlags
+	choice.flags(f, "additional loopback registry URL (repeatable, tried in order for missing objects)")
 	if err := parse(f, args); err != nil {
 		return err
 	}
@@ -71,7 +94,15 @@ func pull(a invocation, args []string) error {
 	if err != nil {
 		return usageError{err}
 	}
-	result, err := a.node.Import(a.ctx, source, choice.ref, choice.tag, platform)
+	sources := []oci.Source{source}
+	for _, mirror := range choice.mirrors {
+		mirrorSource, err := oci.OpenRegistry(mirror, *repo)
+		if err != nil {
+			return usageError{fmt.Errorf("mirror %s: %w", mirror, err)}
+		}
+		sources = append(sources, mirrorSource)
+	}
+	result, err := a.node.ImportSources(a.ctx, sources, choice.ref, choice.tag, platform)
 	return a.emit(result, err)
 }
 

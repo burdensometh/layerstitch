@@ -18,7 +18,7 @@ A whiteout targets only inherited entries. A regular whiteout removes an inherit
 
 ## Catalog and publication
 
-The node has a single writer flock, `catalog.lock`. All cooperating processes take that lock. Imports verify incoming bytes before atomic storage, then publish the bound tag and complete closure in one catalog generation. Layer unpack commits a prepared token, constructs and syncs a private directory, atomically renames it under `roots/`, then commits ready. Each physical root has an independently allocated directory token. A pending catalog record and root orphan can survive a failed process. Recovery can validate and adopt a complete candidate still associated with the current image, or leave it for `prune`. A later retry uses a new token. `inventory.v1.json` is canonical JSON and addresses `SHA256("layerstitch/root-inventory/v1" + NUL + JSON)`.
+The node has a single writer flock, `catalog.lock`. All cooperating processes take that lock. Imports verify incoming bytes before atomic storage, then publish the bound tag and complete closure in one catalog generation. A source list may be given for one import. Only the primary source resolves the reference and selects the image; mirrors are asked only for descriptor-addressed bytes. Each candidate read starts a fresh object read and is checked against the digest and size already bound by the primary source, with partial bytes discarded before the next attempt. The primary is retried before any mirror. A mirror's tag annotations are never consulted, so a mirror whose same-named tag points at another image cannot alter the selection. If no candidate yields the object, the import fails before binding and the prior tag and its closure are unchanged. The receipt records which objects the primary supplied, which were reused, and which mirrors supplied, by digest and source index. Layer unpack commits a prepared token, constructs and syncs a private directory, atomically renames it under `roots/`, then commits ready. Each physical root has an independently allocated directory token. A pending catalog record and root orphan can survive a failed process. Recovery can validate and adopt a complete candidate still associated with the current image, or leave it for `prune`. A later retry uses a new token. `inventory.v1.json` is canonical JSON and addresses `SHA256("layerstitch/root-inventory/v1" + NUL + JSON)`.
 
 `catalog.v1.json` includes `version`, `generation`, `refs`, `images`, `snapshots`, `prepared`, `retired`, `views`, and `pins`. Zero-initialized stores are readable before the first commit. The catalog file changes by temp file, sync, atomically replacing the old file, then parent directory sync. Direct access by other writers is outside the node's state protocol.
 
@@ -33,8 +33,8 @@ The node has a single writer flock, `catalog.lock`. All cooperating processes ta
 
 | Package | Production APIs |
 | --- | --- |
-| `oci` | `OpenLayout`, `OpenRegistry`, `Resolve`, `Export`, `VerifyLayout` |
-| `content` | `Store.Import`, `Store.Copy`, `Store.List` |
+| `oci` | `OpenLayout`, `OpenRegistry`, `Resolve`, `ResolveSources`, `Export`, `VerifyLayout` |
+| `content` | `Store.Import`, `Store.ImportFrom`, `Store.Copy`, `Store.List` |
 | `layers` | `Decoder.Decode`, `Plan.Close`, parsed whiteout/entry records |
 | `roots` | `Store.Build`, `Store.RecheckPrepared`, `Scan`, `Compare` |
 | `catalog` | `Repository.View/Update`, `Tx.Bind/Prepare/Ready/Retire` |

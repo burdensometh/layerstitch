@@ -49,56 +49,106 @@ func (s Store) path(digest oci.Digest) (string, error) {
 }
 
 func (s Store) Import(ctx context.Context, desc oci.Descriptor, open func() (io.ReadCloser, error)) (bool, error) {
+	created, _, err := s.ImportFrom(ctx, desc, []Opener{open})
+	return created, err
+}
+
+// Opener yields a fresh reader for one immutable descriptor byte string.
+type Opener func() (io.ReadCloser, error)
+
+// ImportFrom stores one descriptor from the first candidate that yields its
+// exact bytes. A candidate that fails, ends early or returns bytes with the
+// wrong digest is discarded and the object is read again from the next
+// candidate. source is the zero-based index of the candidate that supplied the
+// bytes, and -1 when an already verified object was reused.
+func (s Store) ImportFrom(ctx context.Context, desc oci.Descriptor, openers []Opener) (created bool, source int, err error) {
 	if err := desc.Validate(); err != nil {
-		return false, err
+		return false, -1, err
 	}
 	if desc.Size > s.MaxBlob {
-		return false, fmt.Errorf("%w: blob %s exceeds configured limit", oci.ErrInvalid, desc.Digest)
+		return false, -1, fmt.Errorf("%w: blob %s exceeds configured limit", oci.ErrInvalid, desc.Digest)
 	}
 	verifyErr := s.Copy(ctx, desc, io.Discard)
 	if verifyErr == nil {
-		return false, nil
+		return false, -1, nil
 	}
 	if !errors.Is(verifyErr, fs.ErrNotExist) && !errors.Is(verifyErr, oci.ErrInvalid) {
-		return false, verifyErr
+		return false, -1, verifyErr
 	}
-	reader, err := open()
+	file, err := os.CreateTemp(filepath.Join(s.Base, "incoming"), "blob-")
 	if err != nil {
-		return false, err
-	}
-	defer reader.Close()
-	incoming := filepath.Join(s.Base, "incoming")
-	file, err := os.CreateTemp(incoming, "blob-")
-	if err != nil {
-		return false, err
+		return false, -1, err
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	if err := copyVerified(ctx, file, reader, desc); err != nil {
-		return false, err
+	source, err = copyFromCandidates(ctx, file, desc, openers)
+	if err != nil {
+		return false, -1, err
 	}
 	if err := file.Sync(); err != nil {
-		return false, err
+		return false, -1, err
 	}
 	if err := file.Close(); err != nil {
-		return false, err
+		return false, -1, err
 	}
 	if s.BeforePublish != nil {
 		if err := s.BeforePublish(ctx, desc); err != nil {
-			return false, err
+			return false, -1, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, -1, err
 	}
 	target, err := s.path(desc.Digest)
 	if err != nil {
-		return false, err
+		return false, -1, err
 	}
 	if err := os.Rename(file.Name(), target); err != nil {
-		return false, err
+		return false, -1, err
 	}
-	return true, errors.Join(fsx.SyncDir(filepath.Dir(target)), fsx.SyncDir(incoming))
+	return true, source, errors.Join(fsx.SyncDir(filepath.Dir(target)), fsx.SyncDir(filepath.Join(s.Base, "incoming")))
+}
+
+func copyFromCandidates(ctx context.Context, file *os.File, desc oci.Descriptor, openers []Opener) (int, error) {
+	if len(openers) == 0 {
+		return -1, fmt.Errorf("%w: no source for blob %s", oci.ErrNotFound, desc.Digest)
+	}
+	failures := make([]error, 0, len(openers))
+	for index, open := range openers {
+		if err := ctx.Err(); err != nil {
+			return -1, err
+		}
+		// Discard any bytes left by an interrupted candidate before rereading.
+		if err := file.Truncate(0); err != nil {
+			return -1, err
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return -1, err
+		}
+		err := readCandidate(ctx, file, desc, open)
+		if err == nil {
+			return index, nil
+		}
+		failures = append(failures, fmt.Errorf("source %d: %w", index, err))
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return -1, errors.Join(failures...)
+		}
+	}
+	return -1, fmt.Errorf("%w: blob %s unavailable from %d candidate source(s): %w",
+		oci.ErrNotFound, desc.Digest, len(openers), errors.Join(failures...))
+}
+
+func readCandidate(ctx context.Context, dst io.Writer, desc oci.Descriptor, open Opener) error {
+	reader, err := open()
+	if err != nil {
+		return err
+	}
+	copyErr := copyVerified(ctx, dst, reader, desc)
+	if copyErr != nil {
+		return errors.Join(copyErr, reader.Close())
+	}
+	_ = reader.Close()
+	return nil
 }
 
 func copyVerified(ctx context.Context, dst io.Writer, src io.Reader, d oci.Descriptor) error {
