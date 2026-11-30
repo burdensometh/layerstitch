@@ -69,10 +69,11 @@ func (n *Node) Import(ctx context.Context, source oci.Source, from, tag string, 
 	if !oci.SafeName(tag) {
 		return ImportReceipt{}, fmt.Errorf("invalid target image tag %q", tag)
 	}
-	image, metadata, err := oci.Resolve(ctx, source, from, platform)
+	resolved, err := oci.ResolveReader(ctx, source, from, platform)
 	if err != nil {
 		return ImportReceipt{}, err
 	}
+	image := resolved.Image
 	target, err := oci.Chain(image.Diffs)
 	if err != nil {
 		return ImportReceipt{}, err
@@ -86,7 +87,7 @@ func (n *Node) Import(ctx context.Context, source oci.Source, from, tag string, 
 			}
 			seen[desc.Digest] = true
 			created, err := n.Content.Import(ctx, desc, func() (io.ReadCloser, error) {
-				if data, ok := metadata[desc.Digest]; ok {
+				if data, ok := resolved.Metadata(desc.Digest); ok {
 					return io.NopCloser(bytes.NewReader(data)), nil
 				}
 				return source.Open(ctx, desc)
